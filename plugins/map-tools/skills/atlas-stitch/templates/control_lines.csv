@@ -1,0 +1,3 @@
+# Street lines drawn on two plates: only the offset across the street
+# (along the mosaic-frame unit normal nx, ny) is constrained. Record with `line`.
+name,a,xa,ya,b,xb,yb,nx,ny

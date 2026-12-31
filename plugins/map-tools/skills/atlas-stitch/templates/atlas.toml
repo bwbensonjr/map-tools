@@ -1,0 +1,42 @@
+# Atlas stitching project. Every key is described in the skill's
+# references/config.md. Positions are scan pixels unless noted.
+
+# Plates to stitch: a range string ("1-16", "1-5,7") or a list.
+plates = "1-4"
+
+# The plate whose pixel coordinates are the mosaic frame. Pick one near the
+# middle of the atlas.
+anchor = 1
+
+# Plate pairs that share a seam, read from the atlas's index map.
+# Every pair listed here is checked by validate and in the seam checks.
+adjacency = [
+  # [1, 2],
+  # [1, 3],
+]
+
+[scans]
+dir = "scans"              # relative to this file, or absolute
+pattern = "plate-{n}.jpg"  # {n} is the plate number plus offset
+offset = 0
+
+[content]
+rule = "colour"            # "colour" for hand-coloured atlases, "frame" for uncoloured
+min_saturation = 70
+min_value = 120
+
+[fit]
+affine_weight = 1000       # 0 = pure similarity
+correction_radius = 600    # px, mosaic frame
+
+[render]
+scale = 0.1
+quality = 90
+out = "mosaic.jpg"
+
+# Per-plate overrides, in that plate's scan pixels:
+# [plate.3]
+# scan = "odd-name.jpg"                  # explicit scan file
+# frame = [210, 180, 4790, 3260]         # manual frame box
+# add_content = [[3440, 1180, 4600, 2700]]
+# remove_content = [[0, 0, 900, 400]]

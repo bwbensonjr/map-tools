@@ -1,0 +1,16 @@
+{
+  "name": "map-tools",
+  "owner": {
+    "name": "Brent Benson"
+  },
+  "metadata": {
+    "description": "Claude Code plugins for working with historical maps"
+  },
+  "plugins": [
+    {
+      "name": "map-tools",
+      "source": "./plugins/map-tools",
+      "description": "Skills for historical map work: stitching scanned atlas plates into one mosaic"
+    }
+  ]
+}

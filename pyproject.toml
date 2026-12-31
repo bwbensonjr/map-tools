@@ -1,0 +1,21 @@
+# Development only: the skill's script declares its own dependencies inline
+# (PEP 723) and runs with `uv run` without this project.
+[project]
+name = "map-tools-dev"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "opencv-python-headless",
+    "numpy",
+    "pandas",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

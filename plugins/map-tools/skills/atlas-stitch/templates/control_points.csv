@@ -1,0 +1,3 @@
+# Shared features read from the scans: one row per plate that draws the feature.
+# x, y are that plate's full-resolution scan pixels. Record rows with `pick`.
+point,plate,x,y

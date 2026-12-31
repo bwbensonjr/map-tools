@@ -1,0 +1,56 @@
+# 1916 Bromley atlas of the City of Cambridge, Massachusetts, plates 1-16
+# (East Cambridge, Kendall, Cambridgeport, Central Square, Wellington-Harrington).
+# Scans: Harvard Library, drs:6592068-6592105; plate N is drs:<6592070 + N>,
+# and drs:6592070 is the index map. Run ./download.sh to fetch them into scans/.
+
+plates = "1-16"
+anchor = 13
+
+# Plate pairs sharing a border on the index map (drs-6592070.jpg).
+adjacency = [
+  [1, 2], [1, 7], [1, 9], [1, 10],
+  [2, 3], [2, 6], [2, 7],
+  [3, 4], [3, 5], [3, 6],
+  [4, 5], [4, 16],
+  [5, 6], [5, 16],
+  [6, 7], [6, 8], [6, 15], [6, 16],
+  [7, 8], [7, 9],
+  [8, 9], [8, 13], [8, 14], [8, 15],
+  [9, 10], [9, 12], [9, 13],
+  [10, 11], [10, 12],
+  [11, 12],
+  [12, 13],
+  [13, 14],
+  [14, 15],
+  [15, 16],
+]
+
+[scans]
+dir = "scans"
+pattern = "drs-{n}.jpg"
+offset = 6592070
+
+[content]
+rule = "colour"        # Bromley plates are hand-coloured
+min_saturation = 70
+min_value = 120
+
+[page]
+# The page area reaches further past the frame on the left and top, where
+# these plates' map content runs over it, and the scans' dark backgrounds
+# need extra clearance from the image edges.
+frame_margin = [250, 250, 150, 150]
+border = [170, 80, 230, 80]
+
+[fit]
+affine_weight = 1000
+correction_radius = 600
+
+[render]
+scale = 0.5
+quality = 90
+out = "Cambridge-1916-plates-1-16.jpg"
+
+[plate.13]
+# Cambridge Field: an unshaded park that touches plate 13's frame.
+add_content = [[3440, 1180, 4600, 2700]]
