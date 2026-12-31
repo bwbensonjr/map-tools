@@ -1,0 +1,5 @@
+# Street lines drawn on two plates: only the offset across the street
+# (along the mosaic-frame unit normal nx, ny) is constrained.
+name,a,xa,ya,b,xb,yb,nx,ny
+mass_central_8_6,8,617,906,6,1548,452,-0.4695,0.8829
+windsor_8_9,8,3451,3058,9,336,2457,-0.9799,-0.1994

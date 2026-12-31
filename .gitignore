@@ -1,2 +1,12 @@
 *~
 .DS_Store
+examples/*/scans/
+**/debug/
+.venv/
+__pycache__/
+.pytest_cache/
+# Example renders (rebuilt from the committed fit); keep the fit files.
+examples/*/*.jpg
+examples/*/*.json
+!examples/*/transforms.json
+!examples/*/corrections.json

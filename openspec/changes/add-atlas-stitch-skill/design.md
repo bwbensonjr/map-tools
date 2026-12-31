@@ -80,6 +80,7 @@ add_content = [[3440, 1180, 4600, 2700]]
 - **Mosaic frame:** the anchor plate's pixel coordinates. Every command that takes a position uses this frame.
 - **`panels`:** places plates by the global fit only. `pick` and `line` convert readings back to plate pixels with the inverse global fit, so readings stay consistent even as corrections change.
 - **`seam-composite` and `render`:** apply corrections, because they show the result.
+- **`panels --raw`:** cuts each plate's own scan pixels, with no fit. It is for reading the first seed features before any solve exists; those are written to `control_points.csv` by hand in scan pixels.
 
 The Cambridge session showed that mixing frames is the easiest way to record a wrong point. The rule is stated in the seam-inspection reference.
 

@@ -1,0 +1,134 @@
+# Shared street intersections (street centerlines) read from the scans.
+# Plate N is ../drs-<6592070+N>.jpg; x,y are full-resolution pixels.
+point,plate,x,y
+inman_hampshire,13,420,925
+inman_hampshire,14,3975,1085
+amory_hampshire,13,765,1322
+amory_hampshire,14,4450,1313
+amory_hampshire,8,4712,338
+prospect_hampshire,13,1120,1595
+prospect_hampshire,8,4547,766
+harding_cambridge,13,4245,1180
+harding_cambridge,12,318,1716
+berkshire_cambridge,13,4555,1178
+berkshire_cambridge,12,675,1705
+harding_cityline,13,4270,351
+harding_cityline,12,317,865
+berkshire_york,13,4121,2745
+berkshire_york,9,1270,1288
+# dropped, disagrees with hydrant symbols: berkshire_plymouth,13,4017,3110
+# dropped, disagrees with hydrant symbols: berkshire_plymouth,9,1283,1688
+# dropped, disagrees with overlays: webster_plymouth,13,3469,3001
+# dropped, disagrees with overlays: webster_plymouth,9,800,1715
+trowbridge_broadway,14,600,3135
+trowbridge_broadway,15,385,345
+dana_broadway,14,1591,3148
+dana_broadway,15,1340,348
+amory_broadway,14,4446,3140
+amory_broadway,8,2900,320
+inman_broadway,15,3775,345
+prospect_broadway,15,4600,345
+prospect_broadway,8,2896,753
+central_sq,15,4511,2555
+central_sq,8,650,670
+pleasant_mass,15,3787,2430
+pleasant_mass,6,583,434
+pleasant_green,15,3761,2801
+pleasant_green,6,566,815
+hancock_franklin,15,2098,2870
+hancock_franklin,16,3800,1215
+harvard_columbia,8,2373,2410
+harvard_columbia,7,393,708
+boardman_broadway,8,2853,2761
+boardman_broadway,7,757,214
+harvard_boardman,8,2375,2790
+harvard_boardman,7,775,711
+windsor_broadway,8,2845,3195
+windsor_broadway,9,430,3097
+# dropped, disagrees with hydrant symbols: windsor_hampshire,8,3694,3013
+# dropped, disagrees with hydrant symbols: windsor_hampshire,9,322,2254
+berkshire_hardwick,12,402,2958
+berkshire_hardwick,9,1250,923
+portland_hardwick,12,885,3055
+portland_hardwick,9,1730,923
+vine_fifth,12,3235,3150
+vine_fifth,9,4022,260
+vine_fifth,10,655,268
+vine_fourth,12,3881,3152
+vine_fourth,10,1318,272
+third_cambridge,12,4505,1706
+third_cambridge,11,306,1736
+third_thorndike,12,4504,2424
+third_thorndike,11,343,2460
+third_vine,12,4475,3152
+third_vine,11,318,3186
+vine_second,10,2445,252
+vine_second,11,838,3186
+vine_first,10,3060,262
+vine_first,11,1433,3186
+fifth_munroe,9,4532,2019
+fifth_munroe,10,636,2054
+# dropped, disagrees with overlays: sixth_broadway,9,3945,3110
+# dropped, disagrees with overlays: sixth_broadway,7,4625,222
+# dropped, disagrees with overlays: sixth_broadway,1,1908,362
+# dropped, disagrees with overlays: sixth_canal,9,3958,2755
+# dropped, disagrees with overlays: sixth_canal,1,2190,180
+sixth_main,7,4613,1030
+sixth_main,1,1361,915
+third_canal,1,2997,1307
+third_canal,10,1070,3113
+first_canal,1,4682,2474
+first_canal,10,3030,3105
+albany_mass,7,2525,3168
+albany_mass,2,2466,823
+pleasant_western,6,529,1396
+pleasant_western,16,4428,2738
+pleasant_river,16,3768,3011
+pleasant_river,5,1656,313
+putnam_river,16,1562,3008
+putnam_river,5,606,2213
+magazine_perry,6,1243,2540
+magazine_perry,5,2453,615
+pearl_decatur,6,1933,2617
+pearl_decatur,5,3130,718
+brookline_tudor,6,2653,2558
+brookline_tudor,5,3865,650
+sidney_emily,6,3340,2906
+sidney_emily,5,4565,998
+lansdowne_pacific,6,3726,2216
+lansdowne_pacific,2,256,313
+pacific_albany,6,4522,2222
+pacific_albany,2,566,1063
+magazine_putnam,5,2389,2880
+magazine_putnam,4,2575,325
+brookline_putnam,5,3855,2880
+brookline_putnam,4,4062,320
+sidney_putnam,5,4485,2876
+sidney_putnam,4,4673,335
+sidney_putnam,3,2026,1110
+pleasant_putnam,5,1542,2857
+pleasant_putnam,4,1731,330
+sidney_erie,5,4519,1690
+sidney_erie,3,3094,610
+sidney_allston,5,4505,2375
+sidney_allston,3,2481,881
+sidney_henry,4,4665,1313
+sidney_henry,3,1170,1545
+fowler_princeton,3,4613,2134
+fowler_princeton,2,296,2124
+fowler_amherst,3,4613,2574
+fowler_amherst,2,288,2566
+n_13_12a,13,4252,1055
+n_13_12a,12,321,1582
+n_9_1a,9,3958,3102
+n_9_1a,1,1940,450
+n_9_1b,9,3958,2747
+n_9_1b,1,2239,202
+hydrant_plymouth,13,2883,3143
+hydrant_plymouth,9,305,2131
+hydrant_plymouth,8,3779,3044
+hydrant_berkshire,13,3970,3100
+hydrant_berkshire,9,1271,1669
+hydrant_lafayette,7,576,2745
+hydrant_lafayette,6,3222,378
+hydrant_lafayette,8,340,2513

@@ -17,6 +17,13 @@ A panels command SHALL cut the same mosaic-frame window from each listed plate, 
 - **WHEN** panels runs with centre (x, y), half-size h and zoom z
 - **THEN** each panel covers mosaic-frame x-h..x+h and y-h..y+h and is 2*h*z pixels wide
 
+### Requirement: Raw panels for seeding
+The panels command SHALL offer a raw mode that cuts the window from each listed plate's own scan pixels, with no fit. Seed features can then be read before the first solve, when no transforms exist.
+
+#### Scenario: Seeding before any solve
+- **WHEN** panels runs in raw mode on plate 9 centred on scan pixel (1270, 1288) and no fit files exist
+- **THEN** it writes a panel of plate 9's scan around that pixel, with a grid labelled in plate 9's scan pixels, and the panel names its plate and says the grid is in scan pixels
+
 ### Requirement: Seam composite
 A seam-composite command SHALL render a window of the finished mosaic, with local corrections. It SHALL draw the boundaries between plates and label each region with its plate, so misalignment at seams can be judged in the final result.
 

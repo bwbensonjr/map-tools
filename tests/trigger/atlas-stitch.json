@@ -1,0 +1,14 @@
+[
+  {"query": "I downloaded plates 13 through 16 of the 1916 Bromley atlas of Cambridge from Harvard's library (they're in ~/maps/bromley/ as drs-*.jpg). Can you stitch them together into one big map of the area around Inman Square?", "should_trigger": true},
+  {"query": "i have 22 sanborn fire insurance sheets for downtown Lowell, 1892 edition, each one shows a few blocks and they overlap a bit at the edges. want a single seamless image of the whole downtown, can you help", "should_trigger": true},
+  {"query": "We scanned a bound 1874 Hopkins real-estate atlas of Providence page by page at 600 dpi. The plates are all at slightly different angles. I need them combined into one continuous city map for an exhibit print.", "should_trigger": true},
+  {"query": "my mosaic of the Baist atlas plates for west philly has a visible jog where plate 31 meets plate 32 - the streets don't line up across the seam. how do I fix that?", "should_trigger": true},
+  {"query": "Here are scans of four sheets from a 1910 G.W. Bromley real estate atlas of Manhattan (sheets 5-8). Please align them so I can see the whole Lower East Side on one image.", "should_trigger": true},
+  {"query": "Can you merge these 9 adjacent pages from my grandfather's 1903 county atlas into a single township map? Files are page_041.tif to page_049.tif.", "should_trigger": true},
+  {"query": "I have a single scanned 1916 Bromley plate of Cambridgeport (drs-6592079.jpg). Please georeference it to modern coordinates so I can overlay it on OpenStreetMap in QGIS.", "should_trigger": false},
+  {"query": "Write a script that warps my scanned 1890 Sanborn sheet onto a modern basemap using ground control points I picked at intersections - output a GeoTIFF in EPSG:3857.", "should_trigger": false},
+  {"query": "I took 14 overlapping phone photos of a big wall map at the library. Can you stitch the photos into one panorama with OpenCV?", "should_trigger": false},
+  {"query": "This 1880s atlas plate scan is badly yellowed and the hand colouring is faded. Can you clean it up and boost the colours so the building types are readable again?", "should_trigger": false},
+  {"query": "I need to download all zoom-18 tiles from an XYZ tile server for a bounding box around Somerville and merge them into one PNG.", "should_trigger": false},
+  {"query": "Extract the owner names and lot numbers from this scanned Bromley atlas plate into a CSV, one row per lot.", "should_trigger": false}
+]
