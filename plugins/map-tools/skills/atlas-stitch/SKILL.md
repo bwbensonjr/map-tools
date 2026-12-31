@@ -29,7 +29,9 @@ Follow these steps in order. Details are in
 [references/workflow.md](references/workflow.md).
 
 1. **Set up the project.** Create it, put or point at the scans, and edit
-   `atlas.toml` (plates, anchor near the middle, scan file pattern).
+   `atlas.toml` (plates, anchor near the middle, scan file pattern). If the
+   atlas is online and the scans are not on disk, download them into the
+   project with the `map-tools:atlas-fetch` skill first.
    ```bash
    uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" init my-atlas
    ```

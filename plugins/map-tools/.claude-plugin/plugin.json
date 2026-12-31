@@ -1,12 +1,20 @@
 {
   "name": "map-tools",
-  "version": "0.1.0",
-  "description": "Skills for historical map work: stitching scanned atlas plates into one mosaic",
+  "version": "0.2.0",
+  "description": "Skills for historical map work: download the plates of a digitized atlas from a library (IIIF) and stitch scanned atlas plates into one mosaic",
   "author": {
     "name": "Brent Benson"
   },
   "license": "MIT",
   "homepage": "https://github.com/bwbensonjr/map-tools",
   "repository": "https://github.com/bwbensonjr/map-tools",
-  "keywords": ["maps", "atlas", "stitching", "mosaic", "historical-maps"]
+  "keywords": [
+    "maps",
+    "atlas",
+    "stitching",
+    "mosaic",
+    "historical-maps",
+    "iiif",
+    "download"
+  ]
 }
