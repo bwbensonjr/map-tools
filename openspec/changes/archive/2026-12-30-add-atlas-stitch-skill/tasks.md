@@ -130,7 +130,7 @@
 - [x] 8.2 With the scans downloaded, run `solve` and compare the result with family-tree's `transforms.json` and `warps.json` for the same inputs. Verify that the transforms match to rounding and that every feature agrees within 5 px after corrections. Add the check as a pytest test skipped when the scans are absent
 - [x] 8.3 Render the example at scale 0.5 and inspect the seams at Hampshire/Plymouth/Windsor, Lafayette Square and Central Square with `seam-composite`. Verify that they match the family-tree mosaic, and record the commands in the example README
 - [x] 8.4 Run the full test suite and `openspec validate add-atlas-stitch-skill --strict`, and verify both pass
-- [ ] 8.5 With the user's go-ahead to push, release `0.1.0`: push to GitHub, then in a fresh session add the marketplace and install the plugin. Verify that `map-tools:atlas-stitch` is listed, that the help command from SKILL.md runs from the installed copy, and that the installed copy has no `examples/`, `tests/` or `openspec/`
+- [x] 8.5 With the user's go-ahead to push, release `0.1.0`: push to GitHub, then in a fresh session add the marketplace and install the plugin. Verify that `map-tools:atlas-stitch` is listed, that the help command from SKILL.md runs from the installed copy, and that the installed copy has no `examples/`, `tests/` or `openspec/`
 
 ## Workflow follow-up
 
