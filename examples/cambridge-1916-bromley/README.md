@@ -16,6 +16,23 @@ source of the skill's method and pitfalls. Its files:
 | `transforms.json`, `corrections.json` | the fit those files give: identical to the original family-tree stitch |
 | `download.sh` | fetches the 17 scans (about 50 MB) into `scans/`; scans are not committed |
 
+## Download with atlas-fetch
+
+`download.sh` keeps this example's original `drs-N.jpg` names, which its
+`atlas.toml` uses. Its scans are Harvard's standard 5000 px downloads (for
+example plate 13 is 5000 x 3376); the full scans are about 10500 px wide. The
+same plates can be fetched with the `atlas-fetch` skill into a new project
+instead, named `plate-N.jpg` (the `atlas-stitch init` default). `--max-size
+5000` gives the scale this example's control points were read at:
+
+```bash
+F=plugins/map-tools/skills/atlas-fetch/scripts/atlas_fetch.py
+uv run $F list "https://mps.lib.harvard.edu/assets/images/drs:{n}/info.json" \
+  --range 6592070-6592086 --plate-offset 6592070 --project cambridge
+# mark the first row (drs:6592070) as the index map: plate = index
+uv run $F fetch --plates 1-16 --max-size 5000 --project cambridge
+```
+
 ## Reproduce the mosaic
 
 From the repository root (`S` is just shorthand for the script path):

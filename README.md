@@ -26,6 +26,39 @@ does not try it. Georeferencing to real-world coordinates is out of scope.
 A worked example, the 1916 Bromley atlas of Cambridge, Massachusetts (plates
 1-16), is in [examples/cambridge-1916-bromley](examples/cambridge-1916-bromley).
 
+### `map-tools:atlas-fetch`
+
+Downloads the plates of a digitized atlas from a library or archive into a
+project ready for `atlas-stitch`. It works with any IIIF image server, the
+standard behind Harvard Library, the Library of Congress, David Rumsey and
+most digital collections. It takes a IIIF manifest URL, one page's image or
+download link, or a URL template with a range of image ids.
+
+Two commands with a file to check in between. `list` writes `pages.csv`, one
+row per page with its label, plate number (read from labels such as "Plate 13"
+or "Pl. XIII") and size. `fetch` downloads the chosen plates at full
+resolution as `scans/plate-N.jpg` and `scans/index.jpg`, the names an
+`atlas-stitch init` project expects:
+
+```bash
+F=plugins/map-tools/skills/atlas-fetch/scripts/atlas_fetch.py
+uv run $F list "https://mps.lib.harvard.edu/assets/images/drs:{n}/info.json" \
+  --range 6592070-6592086 --plate-offset 6592070 --project cambridge
+# check cambridge/pages.csv; set plate = index on the drs:6592070 row
+uv run $F fetch --plates 1-16 --project cambridge
+```
+
+Full resolution is the default; `--max-size 5000` saves at most 5000 px on
+the long side, Harvard's standard download size and the scale of the
+Cambridge example. Downloads are resumable (a rerun keeps complete scans),
+checked against the size the server reports, sent one at a time with a 1 s
+delay and retried on 429 and 5xx. When a server caps image size (Harvard
+quietly sends at most 5000 px), the image is built from the largest regions
+it sends, or from its tiles.
+The skill never tries to get past logins or bot challenges. Library catalog
+pages often block scripts, so it asks for a manifest or image link instead.
+Check the holding library's terms before republishing downloaded images.
+
 ## Install
 
 Requires [Claude Code](https://code.claude.com) and
@@ -41,8 +74,9 @@ In Claude Code:
 On Claude Code 2.1.275 or later this can be one step:
 `/plugin install map-tools --marketplace bwbensonjr/map-tools`.
 
-Start a new session; the skill is listed as `map-tools:atlas-stitch` and loads
-when you ask to stitch atlas plates.
+Start a new session; the skills are listed as `map-tools:atlas-stitch` and
+`map-tools:atlas-fetch`, and load when you ask to stitch atlas plates or to
+download them from a library.
 
 To update:
 
@@ -65,8 +99,12 @@ plugins/map-tools/                 the plugin: the only directory installed
     references/                    workflow, config keys, seam inspection, pitfalls
     scripts/atlas_stitch.py        the whole implementation (PEP 723 inline deps)
     templates/                     files copied by `init`
+  skills/atlas-fetch/
+    SKILL.md                       when to use the skill, workflow, commands, pitfalls
+    references/                    finding a source per library, troubleshooting
+    scripts/atlas_fetch.py         the whole implementation (PEP 723 inline deps)
 examples/cambridge-1916-bromley/   worked example (scans downloaded, not committed)
-tests/                             pytest suite on synthetic atlases
+tests/                             pytest suite on synthetic atlases and a local IIIF server
 openspec/                          specs and change proposals
 pyproject.toml                     development only (pytest and the script's deps)
 ```
@@ -100,6 +138,7 @@ use:
 ```bash
 uv run plugins/map-tools/skills/atlas-stitch/scripts/atlas_stitch.py --help
 uv run plugins/map-tools/skills/atlas-stitch/scripts/atlas_stitch.py validate --project examples/cambridge-1916-bromley
+uv run plugins/map-tools/skills/atlas-fetch/scripts/atlas_fetch.py --help
 ```
 
 ### Tests
@@ -114,15 +153,20 @@ known transforms, frames, titles and book edges), so they need no real scans
 and run in a few seconds. The Cambridge regression test runs only when the
 example's scans have been downloaded. The manifest check runs
 `claude plugin validate --strict` and is skipped when the `claude` CLI is
-not installed.
+not installed. The `atlas-fetch` tests run against a local IIIF server
+(`tests/iiif_server.py`) with synthetic manifests, images, tiles and faults.
+Tests marked `network` read Harvard's real image server. They are deselected
+by default; run them with `uv run pytest -m network`.
 
-`tests/trigger/` holds a trigger evaluation for the skill description: should-
-and should-not-trigger prompts, and a runner that starts fresh `claude -p`
-sessions with the plugin loaded. It makes model calls, so it is not part of
-`pytest`; re-run it after changing the description:
+`tests/trigger/` holds a trigger evaluation for each skill description
+(`<skill>.json`: should- and should-not-trigger prompts) and a runner that
+starts fresh `claude -p` sessions with the plugin loaded. The skill checked is
+the file's name. It makes model calls, so it is not part of `pytest`; re-run
+it after changing a description:
 
 ```bash
 python3 tests/trigger/run_trigger_eval.py tests/trigger/atlas-stitch.json 2 "$(mktemp -d)"
+python3 tests/trigger/run_trigger_eval.py tests/trigger/atlas-fetch.json 2 "$(mktemp -d)"
 ```
 
 ## Releasing
@@ -138,11 +182,11 @@ python3 tests/trigger/run_trigger_eval.py tests/trigger/atlas-stitch.json 2 "$(m
    ```
 4. Commit, tag and push:
    ```bash
-   git tag v0.1.0
+   git tag v0.2.0
    git push origin main --tags
    ```
 5. In a fresh session, run `/plugin marketplace update map-tools` and check
-   that the new version is installed and the skill loads.
+   that the new version is installed and the skills load.
 
 ## License
 

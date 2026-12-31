@@ -1,0 +1,14 @@
+[
+  {"query": "Here's the Harvard catalog record for the 1912 Bromley Atlas of the City of Boston: https://curiosity.lib.harvard.edu/scanned-maps/catalog/44-990046907720203941 - can you get plates 1 through 20 downloaded so we can stitch them later?", "should_trigger": true},
+  {"query": "I want to stitch the Back Bay plates of an atlas, but I only have this IIIF manifest: https://iiif.lib.harvard.edu/manifests/drs:12345678. Please download the plate images at full resolution first.", "should_trigger": true},
+  {"query": "can you grab all the sheets of the 1909 Sanborn fire insurance atlas of Boston vol 1 from the Library of Congress? example sheet image: https://tile.loc.gov/image-services/iiif/service:gmd:gmd376m:g3764m:g3764bm:g03693190901:03693_01_1909-0011/full/pct:25/0/default.jpg", "should_trigger": true},
+  {"query": "Download the scanned pages of the 1874 Hopkins atlas of Providence from this David Rumsey manifest URL into a project folder, named by plate number.", "should_trigger": true},
+  {"query": "The example download link for one page of the Cambridge 1916 atlas is https://mps.lib.harvard.edu/assets/images/drs:6592071/full/full/0/default.jpg?download=true - the plates are consecutive ids. Fetch plates 1-16 and the index map for me.", "should_trigger": true},
+  {"query": "My download script for the atlas plates keeps dying halfway with 429 errors from the library's image server, and some of the jpgs it saved are cut off. Can you set up a proper download of the 38 page images from the IIIF manifest?", "should_trigger": true},
+  {"query": "I already have plates 13 to 16 of the 1916 Bromley atlas of Cambridge as drs-*.jpg in ~/maps/bromley/. Stitch them into one map of Inman Square.", "should_trigger": false},
+  {"query": "I need to download all zoom-18 tiles from an XYZ tile server for a bounding box around Somerville and merge them into one PNG.", "should_trigger": false},
+  {"query": "Save this one picture of an 1850 wall map of Boston to my desktop: https://example.org/images/boston-1850.jpg", "should_trigger": false},
+  {"query": "Georeference this scanned 1890 Sanborn sheet to modern coordinates and write a GeoTIFF in EPSG:3857.", "should_trigger": false},
+  {"query": "Download the WMTS layer of the 1938 aerial photos from MassGIS for the town of Arlington.", "should_trigger": false},
+  {"query": "Extract the owner names and lot numbers from this scanned Bromley atlas plate into a CSV, one row per lot.", "should_trigger": false}
+]

@@ -18,7 +18,11 @@ The `map-tools` plugin SHALL live in its own directory with a plugin manifest gi
 
 #### Scenario: Install from the marketplace
 - **WHEN** a user runs `/plugin install map-tools@map-tools`
-- **THEN** the plugin installs, and in a new session the `map-tools:atlas-stitch` skill is available
+- **THEN** the plugin installs, and in a new session the `map-tools:atlas-stitch` and `map-tools:atlas-fetch` skills are available
+
+#### Scenario: Description covers every skill
+- **WHEN** the plugin carries more than one skill
+- **THEN** the plugin manifest's description and the marketplace entry's description name what each skill is for
 
 ### Requirement: Lean installed footprint
 Only the plugin directory SHALL be installed. Repository-only material (examples, tests, OpenSpec files, development config) SHALL stay outside the plugin directory.

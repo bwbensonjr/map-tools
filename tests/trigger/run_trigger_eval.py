@@ -1,6 +1,7 @@
 """Trigger eval against the real plugin: does a fresh session call the skill?
 
-Usage: python3 tests/trigger/run_trigger_eval.py tests/trigger/atlas-stitch.json RUNS EMPTY_DIR
+Usage: python3 tests/trigger/run_trigger_eval.py tests/trigger/<skill>.json RUNS EMPTY_DIR
+The skill checked is the eval file's name (atlas-stitch.json checks map-tools:atlas-stitch).
 Runs `claude -p` once per query per run (costs model calls); not part of pytest.
 """
 import json, subprocess, sys
@@ -8,6 +9,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 PLUGIN = str(Path(__file__).resolve().parents[2] / "plugins" / "map-tools")
 evals, runs, cwd = json.load(open(sys.argv[1])), int(sys.argv[2]), sys.argv[3]
+SKILL = Path(sys.argv[1]).stem
 
 def once(q):
     p = subprocess.run(["claude", "-p", q, "--plugin-dir", PLUGIN, 
@@ -19,7 +21,7 @@ def once(q):
         except ValueError: continue
         if e.get("type") == "assistant":
             for c in e["message"]["content"]:
-                if c["type"] == "tool_use" and c["name"] == "Skill" and "atlas-stitch" in json.dumps(c["input"]):
+                if c["type"] == "tool_use" and c["name"] == "Skill" and SKILL in json.dumps(c["input"]):
                     return True
     return False
 

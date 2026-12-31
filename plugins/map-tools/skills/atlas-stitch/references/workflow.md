@@ -13,9 +13,12 @@ This writes `atlas.toml`, `control_points.csv` and `control_lines.csv` from
 templates; it never overwrites existing files. Then:
 
 - **Scans.** Put the plate scans in `my-atlas/scans/`, or set `scans.dir` to
-  where they already are (they are read in place). Scans of public atlases
-  often come from a library's image server; write a small `download.sh` next to
-  the config so the project can be rebuilt, and do not commit the scans.
+  where they already are (they are read in place). When the atlas is online
+  (a library catalog, viewer, IIIF manifest or image link) and the scans are
+  not on disk yet, use the `map-tools:atlas-fetch` skill first. It downloads
+  the plates into `my-atlas/scans/` as `plate-N.jpg`, the names this
+  template's `[scans]` settings expect, and keeps `pages.csv` as a record of
+  where each scan came from. Do not commit the scans.
 - **Plate numbers.** Use the atlas's own plate numbers. Map them to files with
   `scans.pattern` and `scans.offset` (for example plate N is
   `drs-<6592070+N>.jpg`), or per plate with `[plate.N] scan = "..."`.
