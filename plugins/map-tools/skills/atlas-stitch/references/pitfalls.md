@@ -1,7 +1,9 @@
 # Pitfalls
 
-Lessons from stitching plates 1-16 of the 1916 Bromley atlas of Cambridge,
-Massachusetts. Each one cost real time to find.
+Lessons from stitching three atlases: the 1916 Bromley atlas of Cambridge
+(35 plates), the 1912 Bromley atlas of Boston (36 plates plus the index map)
+and the 1874 Hopkins atlas of Somerville (12 plates), all Massachusetts. Each
+one cost real time to find.
 
 ## Automatic image registration fails on atlas plates
 
@@ -47,6 +49,12 @@ registration code.
   were dropped. They remain in the example's `control_points.csv`, commented
   out with the reason. Use intersections for first seeds, spread widely, and
   check each one during the seam checks.
+- **A hydrant stamp can sit a little apart on neighbouring plates.** In
+  Boston, one hydrant was drawn about 25 px apart on the two plates that show
+  it, another stamp was placed differently, and at one corner the two plates
+  drew different hydrants. Symbols are still the best features, but
+  a single one that disagrees with a profile-measured street line or a block
+  corner at the seam is the one to drop. Check each in `seam-composite`.
 
 ## Each plate's street labels differ by design
 
@@ -103,6 +111,66 @@ wrong (the preview shows a plate's margin, or a plate cut short), set
 - **Uncoloured atlases** need `content.rule = "frame"`, so the whole frame
   interior counts.
 
+## Finding the seams on each scan
+
+Bromley plates print the number of the adjoining plate in a small circle or
+box at each edge of the map. Before seeding, note for every plate where each
+of these sits (scan position, edge, boundary street). The notes tell you
+where to look for shared features on both scans, and they are the brief to
+give subagents on a large atlas. `overview` shows every plate with a
+scan-pixel grid to read them from.
+
+Some plates meet only across water (Fresh Pond on Cambridge plates 32, 33
+and 35): nothing is drawn on both, so leave that pair out of `adjacency`
+with a comment, rather than forcing features onto it.
+
+## Areas no plate draws
+
+Fire-insurance and real-estate atlases map buildings; a large park with no
+buildings can fall between plates (Boston Common and the Public Garden are on
+no plate of the 1912 Bromley). Fill it from the index map: download the index
+at full resolution (`atlas-fetch`), add it as one more plate with
+`nominal_scale` set to its scale ratio (5 for a 500 ft/in index in a
+100 ft/in atlas), a `clip` and a `content` polygon around the park, a manual
+`frame`, and a few control points at the park's corners on the neighbouring
+plates. `recolour` on that plate only mutes its red ward lines. Do not crop
+the index into a new scan file: `clip` does the same without a second copy
+whose pixel coordinates no longer match the original.
+
+## Barely coloured atlases
+
+The colour rule needs coloured fills to find a plate's own area. Early
+atlases (Hopkins 1874) are barely coloured, and their plates cover
+irregular ward areas rather than rectangles, so the rule cannot tell a
+plate's own blocks from the blank blocks it draws around them. Trace each
+plate's own area as a `content` polygon instead (from the index map and the
+plate's frame), or use `rule = "frame"` with `remove_content` polygons.
+
+## Hand-coloured boundary lines
+
+Atlases of this period often colour ward and city boundaries as bright red
+or pink lines, and those boundaries often run along plate seams. Two
+neighbouring plates draw the same boundary a little apart, and the seam cuts
+between the two copies, so the line looks doubled or broken. Mute them with
+`[recolour]` in `atlas.toml`, not by writing recoloured copies of the scans
+(Somerville 1874 needed about 100 MB of derived scans before the option
+existed). `to = "grey"` keeps the boundary as a light grey line; `"paper"`
+removes it.
+
+On Bromley atlases, brick buildings are filled in the same red-pink as the
+ward lines. Set `max_width` just above the line width, so only thin lines
+change and the fills stay. Recolour never moves seams: which plate supplies a
+pixel is decided from the original colours. Check the result with and
+without `--no-recolour`.
+
+## Insets and stamps
+
+A plate can carry a sub-plan inset at another scale (Boston plate 35,
+Somerville plate M), a legend or a stamp inside its frame. Where a neighbour
+draws that area, `remove_content` lets the neighbour win. Where no plate
+covers it, the inset would still show, so paint it out with `blank`, which
+fills the region with the plate's paper tone.
+
 ## Plate geometry
 
 - **Page curl stretches plates slightly**, with anisotropy up to 1.04 on
@@ -119,8 +187,9 @@ wrong (the preview shows a plate's margin, or a plate cut short), set
 
 ## Local corrections need room
 
-The correction radius (`fit.correction_radius`, default 600 px) should be no
-larger than the usual spacing between features on a plate. If features are
+The correction radius (`fit.correction_radius`, default 300 px) should be no
+larger than the usual spacing between features on a plate. All three atlases
+set it to 300 (the default was 600 then). If features are
 much denser than the radius, the corrections cannot pull neighbours apart,
 and a misread feature drags its neighbours with it. The solve then reports a
 worst disagreement after corrections well above 5 px. Lower the radius, or

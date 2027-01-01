@@ -31,21 +31,23 @@ Follow these steps in order. Details are in
 1. **Set up the project.** Create it, put or point at the scans, and edit
    `atlas.toml` (plates, anchor near the middle, scan file pattern). If the
    atlas is online and the scans are not on disk, download them into the
-   project with the `map-tools:atlas-fetch` skill first.
+   project with the `map-tools:atlas-fetch` skill first. Then look at every
+   plate, and the index, on one sheet with `overview`.
    ```bash
    uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" init my-atlas
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" overview --extra scans/index.jpg
    ```
 2. **Record plate adjacency** from the atlas's index map: every pair of plates
    that share a seam goes in `adjacency`. This list is what you must check
    later.
 3. **Seed control features**: at least three per seam, spread along it. Before
-   any solve, read them in each plate's own scan pixels with
-   `panels X Y P --raw`, and write rows `name,plate,x,y` to
-   `control_points.csv`.
-4. **Validate** until there are no errors. Every plate must connect to the
-   anchor, and every seam should be constrained.
+   any solve, read each one in every plate's own scan pixels with
+   `scan-panels` (one position per plate) and record it with `pick --scan`.
+4. **Validate** until there are no errors, then check the seeds seam by seam
+   with `seams`: a flagged seam names its worst feature; re-read it.
    ```bash
    uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" validate
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" seams
    ```
 5. **Solve.** Read the report: worst residuals first, plates with
    implausible scale flagged, and the largest local correction.
@@ -57,10 +59,11 @@ Follow these steps in order. Details are in
    ```bash
    uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" render --scale 0.1 --labels
    ```
-7. **Inspect every seam in `adjacency`** with `seam-composite`. Where streets
-   jog, read the disagreement with `panels` and `profile`, record it with `pick`
-   or `line`, then solve again and re-check that seam. Repeat until every seam
-   joins. See [references/seam-inspection.md](references/seam-inspection.md).
+7. **Inspect every seam in `adjacency`** with `seam-composite`; `seams` prints
+   where each one is and the command to run. Where streets jog, read the
+   disagreement with `panels` and `profile`, record it with `pick` or `line`,
+   then solve again and re-check that seam. Repeat until every seam joins. See
+   [references/seam-inspection.md](references/seam-inspection.md).
 8. **Final render and report.** Render only after the seam checks, at 0.5 for
    a working copy or 1.0 for the final. Then tell the user the output path, the
    final rms and worst disagreement after corrections, and any seam still
@@ -77,15 +80,30 @@ Follow these steps in order. Details are in
 | `validate` | check config and control files |
 | `solve [--exclude a,b] [--no-corrections]` | fit; write `transforms.json`, `corrections.json` |
 | `render [--scale S] [--plates 3-7] [--labels] [--no-corrections]` | composite the mosaic |
+| `overview [P...] [--extra PATH]` | all plates on one sheet, scan-pixel grids |
+| `scan-panels P X Y [P X Y ...]` | each plate around its own scan-pixel position (seeding) |
+| `seams [--pair A-B]` | per-seam check of the features; where each seam is |
 | `seam-composite X Y [P...] [--half H] [--zoom Z]` | finished mosaic around a point, seams drawn in red |
-| `panels X Y P... [--half H] [--zoom Z] [--grid G] [--raw]` | same window from each plate, side by side |
+| `panels X Y P... [--half H] [--zoom Z] [--grid G]` | same mosaic window from each plate, side by side |
 | `profile X Y P... [--axis h\|v] [--half H]` | dark-line positions across a street, per plate |
-| `pick NAME P X Y [P X Y ...]` | record a feature from panel readings |
+| `pick NAME P X Y [P X Y ...] [--scan]` | record a feature from panel (or scan-panel) readings |
 | `line NAME A B X Y DX DY ANGLE` | record a street line offset across the street |
+| `where P X Y`, `where --to P X Y`, `where --render F U V` | convert a point between frames |
+| `fork DIR`, `merge COPY...` | working copies for parallel seam checks, and folding them back |
+
+On a large atlas, split the seam checks among subagents, each in a `fork`ed
+copy, and `merge` the copies back: see "Large atlases" in
+[references/workflow.md](references/workflow.md).
+
+Display commands take `--no-recolour` to show the original colours. Use
+these commands instead of writing your own scripts to crop scans, convert
+coordinates, locate seams or check seeds.
 
 Example commands with real arguments:
 
 ```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" scan-panels 13 420 925 14 3975 1085 --half 60 --zoom 3 --grid 10
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" pick hydrant_inman 13 420 925 14 3975 1085 --scan
 uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" panels 2900 3200 8 9 13 --half 80 --zoom 3 --grid 10
 uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" pick hydrant_plymouth 13 2883 3143 9 2885 3141 8 2884 3146
 uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" profile 2784 3450 8 9 --half 120
@@ -117,4 +135,11 @@ Full list with the reasons in [references/pitfalls.md](references/pitfalls.md).
   a neighbour's blank area wins somewhere, fix it with `[plate.N]` overrides
   (`add_content`, `remove_content`, `frame`).
 - A plate flagged for scale may be an inset at a different scale: confirm it in
-  `panels` rather than rejecting it.
+  `panels`, then set its `nominal_scale`.
+- **A hydrant can be stamped a little apart** on neighbouring plates; drop the
+  one that disagrees with street lines at the seam.
+- **Areas no plate draws** (a park): add the index map as a plate with `clip`,
+  `content` and `nominal_scale`. **Barely coloured atlases**: `content`
+  polygons. **Insets**: `remove_content` or `blank`.
+- **Boundary colour along seams**: `[recolour]`, with `max_width` where fills
+  share the hue. Never write modified copies of the scans.

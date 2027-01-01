@@ -75,3 +75,21 @@ def test_pitfalls_recorded():
         assert "hydrant" in text and "intersection" in text
         assert "lettering" in text
         assert "seam-composite" in text and "residual" in text
+
+
+def test_helper_commands_documented():
+    skill = SKILL.read_text()
+    workflow = (SKILL_DIR / "references" / "workflow.md").read_text()
+    for cmd in ("overview", "scan-panels", "seams", "where", "pick --scan", "--no-recolour"):
+        assert cmd in skill, cmd
+    for cmd in ("overview", "scan-panels", "seams", "pick", "--scan"):
+        assert cmd in workflow, cmd
+    assert "instead of writing your own scripts" in skill
+
+
+def test_parallel_seam_checks_documented():
+    workflow = (SKILL_DIR / "references" / "workflow.md").read_text()
+    m = re.search(r"^## Large atlases: parallel seam checks\n(.*?)^## ", workflow, re.S | re.M)
+    assert m, "workflow.md needs the parallel seam checks section"
+    assert " fork " in m.group(1) and " merge " in m.group(1)
+    assert "Large atlases" in SKILL.read_text()

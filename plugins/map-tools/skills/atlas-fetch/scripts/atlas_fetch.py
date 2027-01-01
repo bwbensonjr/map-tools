@@ -17,6 +17,9 @@ A SOURCE is one of:
     as .../full/full/0/default.jpg?download=true
   - a URL template with {n} (or {n:04d} for zero-padded ids) plus
     --range A-B, one image per number
+  - a Library of Congress resource page (www.loc.gov/resource/<id>/): its
+    image template on tile.loc.gov is worked out from the id, and the pages
+    are listed from 1 until three ids in a row are missing (or --range)
 
 Fix plate numbers in pages.csv before fetching. Run any command with
 --project DIR, or from inside the project directory.
@@ -39,7 +42,7 @@ from pathlib import Path
 
 from PIL import Image
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 USER_AGENT = f"map-tools-atlas-fetch/{VERSION} (+https://github.com/bwbensonjr/map-tools)"
 PAGES_NAME = "pages.csv"
 COLUMNS = ["order", "label", "plate", "image", "width", "height", "service"]
@@ -47,6 +50,16 @@ INDEX = "index"
 JPEG_QUALITY = 95
 DEFAULT_CHUNK = 1024
 RETRY_STATUSES = {429, 500, 502, 503, 504}
+# While list probes ids in a range, a 5xx usually means the id does not exist
+# (tile.loc.gov answers 500 or 503 for some missing ids): retry it only once.
+PROBE_SERVER_RETRIES = 1
+# Library of Congress image server and the page names it uses after the item id.
+LOC_IIIF = "https://tile.loc.gov/image-services/iiif/"
+LOC_RESOURCE = re.compile(r"^https?://(?:www\.)?loc\.gov/resource/(?P<cls>[a-z0-9]+)\.(?P<item>[a-z0-9]+)/?"
+                          r"(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.I)
+LOC_PAGE_FORMS = ["ca{n:06d}"]
+LOC_MISSING_RUN = 3
+LOC_MAX_PAGES = 2000
 # Atlas scans are large; keep Pillow's bomb check but well above any real plate.
 Image.MAX_IMAGE_PIXELS = 500_000_000
 
@@ -79,8 +92,11 @@ class Http:
         self.timeout = timeout
         self.requests = 0
 
-    def get(self, url):
-        """Return (status, headers, body). Retries 429, 5xx and network errors."""
+    def get(self, url, server_retries=None):
+        """Return (status, headers, body). Retries 429, 5xx and network errors.
+
+        server_retries, when given, caps the retries for 5xx answers (429 and
+        network errors still get the full count)."""
         attempt = 0
         while True:
             wait = None
@@ -88,7 +104,10 @@ class Http:
                 status, headers, body = self._once(url)
                 return status, headers, body
             except urllib.error.HTTPError as e:
-                if e.code not in RETRY_STATUSES or attempt >= self.retries:
+                limit = self.retries
+                if server_retries is not None and e.code >= 500:
+                    limit = min(limit, server_retries)
+                if e.code not in RETRY_STATUSES or attempt >= limit:
                     raise HttpError(e.code, url, e.reason or "") from None
                 wait = max(self.backoff * 2 ** attempt, retry_after(e.headers))
                 why = f"HTTP {e.code}"
@@ -230,8 +249,8 @@ def describe_unusable(status, headers, body):
     return f"content of type {ctype or 'unknown'} (HTTP {status}), not a manifest or image"
 
 
-def get_info(http, base):
-    _, _, body = http.get(f"{base}/info.json")
+def get_info(http, base, server_retries=None):
+    _, _, body = http.get(f"{base}/info.json", server_retries=server_retries)
     doc = load_json(body, f"{base}/info.json")
     if not is_image_info(doc):
         raise FetchError(f"{base}/info.json is not a IIIF image description")
@@ -377,29 +396,100 @@ def fill(template, n):
         raise FetchError(f"URL template {template!r}: {e}") from None
 
 
+def probe(http, template, n):
+    """(page, None) for id n of a template, or (None, reason) when it is missing."""
+    url = fill(template, n)
+    base = image_base(url) or url.rstrip("/")
+    try:
+        info = get_info(http, base, server_retries=PROBE_SERVER_RETRIES)
+    except HttpError as e:
+        return None, f"HTTP {e.status}"
+    except FetchError as e:
+        return None, str(e)
+    return page_from_info(info, str(n), url), None
+
+
+def number_page(page, n, plate_offset):
+    if plate_offset is not None and n - plate_offset >= 1:
+        page["plate"] = str(n - plate_offset)
+    return page
+
+
 def resolve_range(http, template, spec, plate_offset=None):
     lo, hi = parse_range(spec)
     pages, missing = [], []
     for n in range(lo, hi + 1):
-        url = fill(template, n)
-        base = image_base(url) or url.rstrip("/")
-        try:
-            info = get_info(http, base)
-        except HttpError as e:
-            missing.append((n, f"HTTP {e.status}"))
-            continue
-        except FetchError as e:
-            missing.append((n, str(e)))
-            continue
-        page = page_from_info(info, str(n), url)
-        if plate_offset is not None and n - plate_offset >= 1:
-            page["plate"] = str(n - plate_offset)
-        pages.append(page)
+        page, why = probe(http, template, n)
+        if page:
+            pages.append(number_page(page, n, plate_offset))
+        else:
+            missing.append((n, why))
     return pages, missing
+
+
+def resolve_open_range(http, template, plate_offset=None, start=1):
+    """Pages from start until LOC_MISSING_RUN ids in a row are missing."""
+    pages, missing, run = [], [], []
+    for n in range(start, start + LOC_MAX_PAGES):
+        page, why = probe(http, template, n)
+        if page:
+            missing += run
+            run = []
+            pages.append(number_page(page, n, plate_offset))
+        else:
+            run.append((n, why))
+            if len(run) >= LOC_MISSING_RUN:
+                break
+    return pages, missing
+
+
+# ---- Library of Congress
+
+
+def loc_service(cls, item):
+    """tile.loc.gov service id for a www.loc.gov resource id such as g3764sm.gla00253."""
+    m = re.fullmatch(r"g(\d{4})[a-z0-9]*", cls.lower())
+    if not m:
+        raise FetchError(f"cannot work out the image link for Library of Congress resource {cls}.{item}: "
+                         "only map resources (ids starting g and four digits) are known. "
+                         "Copy an image link from the viewer's download menu instead.")
+    d = m.group(1)
+    return f"{LOC_IIIF}service:gmd:gmd{d[:3]}m:g{d}m:{cls.lower()}:{item.lower()}"
+
+
+def loc_sp(query):
+    m = re.search(r"(?:^|&)sp=(\d+)", query or "")
+    return int(m.group(1)) if m else None
+
+
+def resolve_loc(http, source, range_spec=None, plate_offset=None):
+    """Pages for a www.loc.gov resource page, read from tile.loc.gov, never from www.loc.gov."""
+    m = LOC_RESOURCE.match(source)
+    service = loc_service(m.group("cls"), m.group("item"))
+    n = loc_sp(m.group("query")) or 1
+    tried = []
+    for form in LOC_PAGE_FORMS:
+        template = f"{service}:{form}/info.json"
+        page, why = probe(http, template, n)
+        if page:
+            break
+        tried.append(f"{fill(template, n)} ({why})")
+    else:
+        raise FetchError(
+            f"{source} is a Library of Congress page, which does not answer scripts, and its images are "
+            f"not at the usual address: tried {'; '.join(tried)}. Copy an image link for one page from "
+            "the viewer's download menu (it starts https://tile.loc.gov/) and give that, or a template "
+            "made from it, with --range. See references/sources.md.")
+    print(f"Library of Congress resource {m.group('cls')}.{m.group('item')}: images at {template}")
+    if range_spec:
+        return resolve_range(http, template, range_spec, plate_offset)
+    return resolve_open_range(http, template, plate_offset)
 
 
 def resolve_source(http, source, range_spec=None, plate_offset=None):
     """Pages (dicts) and missing ids [(n, reason)] for a source."""
+    if LOC_RESOURCE.match(source):
+        return resolve_loc(http, source, range_spec, plate_offset)
     if PLACEHOLDER.search(source):
         if not range_spec:
             raise FetchError("a URL template with {n} needs --range A-B")
@@ -819,10 +909,13 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
 
     s = sub.add_parser("list", parents=[common], help="resolve a source into pages.csv")
-    s.add_argument("source", help="IIIF manifest URL, IIIF image URL, or URL template with {n} or {n:04d}")
-    s.add_argument("--range", help="A-B: numbers to put in a {n} template, inclusive")
+    s.add_argument("source", help="IIIF manifest URL, IIIF image URL, URL template with {n} or {n:04d}, "
+                                  "or a www.loc.gov/resource/ page")
+    s.add_argument("--range", help="A-B: numbers to put in a {n} template, inclusive "
+                                   "(for a loc.gov page: the image ids to list)")
     s.add_argument("--plate-offset", type=int,
-                   help="with --range: plate number is n minus this (e.g. plate N is drs:<6592070+N>)")
+                   help="with --range or a loc.gov page: plate number is n minus this "
+                        "(e.g. plate N is drs:<6592070+N>)")
     s.add_argument("--force", action="store_true", help="replace an existing pages.csv")
 
     s = sub.add_parser("fetch", parents=[common], help="download the plates in pages.csv into scans/")

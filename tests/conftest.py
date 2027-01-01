@@ -98,6 +98,18 @@ def noisy_atlas(_atlas_cache, tmp_path_factory, tmp_path):
     return _copy(_cached(_atlas_cache, tmp_path_factory, "noisy", synthetic_atlas.noisy_atlas), tmp_path)
 
 
+def _boundary_atlas(root):
+    import synthetic_atlas
+    return synthetic_atlas.build_atlas(root, cols=2, rows=2, anchor=1, rotations=[0, 1.0, -1.0, 0.5],
+                                       scales=[1.0, 0.98, 1.02, 1.0], seed=4, boundary=True, inset=True)
+
+
+@pytest.fixture
+def boundary_atlas(_atlas_cache, tmp_path_factory, tmp_path):
+    """Four plates with pink ward lines along the seams and a dark inset on plate 1."""
+    return _copy(_cached(_atlas_cache, tmp_path_factory, "boundary", _boundary_atlas), tmp_path)
+
+
 @pytest.fixture
 def iiif_server():
     """A local IIIF server holding a small atlas: Cover, Index, Plate 1-4 (300x200)."""

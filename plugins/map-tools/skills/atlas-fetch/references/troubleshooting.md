@@ -17,7 +17,10 @@ failed plates. Do not work around the restriction.
 ## HTTP 429, 5xx, timeouts
 
 These are retried automatically (5 times, waits doubling from 2 s, or the
-server's `Retry-After` when longer). If a run still fails, wait and run
+server's `Retry-After` when longer). While `list` checks ids in a range it
+retries a 5xx only once and then reports the id as missing, because some
+servers (tile.loc.gov) answer 500 or 503 for ids that do not exist. A
+missing id inside the atlas may then be a server hiccup: list again later. If a run still fails, wait and run
 `fetch` again: complete scans are kept. Do not lower `--delay` to go faster.
 
 ## "image came back smaller", "using regions" or "using tiles"
