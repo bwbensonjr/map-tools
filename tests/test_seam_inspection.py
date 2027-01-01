@@ -213,7 +213,8 @@ def test_script_runs_standalone(tmp_path):
     import subprocess
     r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, cwd=tmp_path)
     assert r.returncode == 0
-    for cmd in ("init", "validate", "solve", "render", "panels", "seam-composite", "profile", "pick", "line"):
+    for cmd in ("init", "validate", "solve", "render", "panels", "seam-composite", "profile", "pick", "line",
+                "scan-panels", "overview", "where", "seams"):
         assert cmd in r.stdout
 
 

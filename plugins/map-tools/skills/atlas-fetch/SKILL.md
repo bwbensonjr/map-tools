@@ -22,8 +22,9 @@ the project directory. Use the same directory as the `atlas-stitch` project.
 ## Workflow
 
 1. **Find a source.** One of: a IIIF manifest URL (the whole atlas), a IIIF
-   image or download link (one page), or a URL template with `{n}` and a range
-   of ids. Catalog pages are often blocked for scripts. Never try to get past
+   image or download link (one page), a URL template with `{n}` and a range
+   of ids, or a Library of Congress `www.loc.gov/resource/...` link (read
+   from its image server). Catalog pages are often blocked for scripts. Never try to get past
    a challenge or login: derive the manifest from the library's documented
    pattern, or ask the user for the manifest URL or one example image link.
    Library-by-library steps are in [references/sources.md](references/sources.md).

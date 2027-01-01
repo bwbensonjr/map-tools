@@ -27,16 +27,31 @@ min_value = 120
 
 [fit]
 affine_weight = 1000       # 0 = pure similarity
-correction_radius = 600    # px, mosaic frame
+correction_radius = 300    # px, mosaic frame; keep it below the usual feature spacing
 
 [render]
 scale = 0.1
 quality = 90
 out = "mosaic.jpg"
 
-# Per-plate overrides, in that plate's scan pixels:
+# Mute hand-coloured boundary lines in what is shown (off unless present):
+# [recolour]
+# hue = [340, 15]           # degrees, wraps through 0: pinks and reds
+# min_saturation = 80
+# to = "grey"               # or "paper"
+# max_width = 0             # >0: only lines this wide (scan px); wider fills kept
+
+# Per-plate overrides, in that plate's scan pixels. A region is a rectangle
+# [x0, y0, x1, y1] or a polygon [[x, y], [x, y], [x, y], ...].
 # [plate.3]
 # scan = "odd-name.jpg"                  # explicit scan file
 # frame = [210, 180, 4790, 3260]         # manual frame box
 # add_content = [[3440, 1180, 4600, 2700]]
-# remove_content = [[0, 0, 900, 400]]
+# remove_content = [[0, 0, 900, 400], [[100, 900], [800, 600], [800, 900]]]
+# content = [[1200, 900], [6100, 900], [5100, 4300], [1390, 4780]]   # replaces the rule
+# clip = [[5800, 2700], [7200, 3250], [5500, 3350]]   # contributes nothing outside
+# blank = [[4880, 3500, 6380, 5110]]     # painted with paper tone (insets)
+# rule = "frame"                         # content rule for this plate only
+# min_saturation = 40                    # content threshold for this plate only
+# nominal_scale = 1.5                    # drawn at 150 ft/in in a 100 ft/in atlas
+# recolour = false                       # keep this plate's colours

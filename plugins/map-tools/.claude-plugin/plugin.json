@@ -1,6 +1,6 @@
 {
   "name": "map-tools",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Skills for historical map work: download the plates of a digitized atlas from a library (IIIF) and stitch scanned atlas plates into one mosaic",
   "author": {
     "name": "Brent Benson"

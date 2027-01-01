@@ -31,8 +31,10 @@ Run any command with --project DIR, or from inside the project directory.
 
 import argparse
 import csv
+import hashlib
 import itertools
 import json
+import re
 import shutil
 import sys
 import tomllib
@@ -50,6 +52,8 @@ LINES_NAME = "control_lines.csv"
 TRANSFORMS_NAME = "transforms.json"
 CORRECTIONS_NAME = "corrections.json"
 DEBUG_NAME = "debug"
+CACHE_NAME = ".cache"
+CACHE_VERSION = 1      # raise when the way cached items are built changes
 
 POINTS_HEADER = ["point", "plate", "x", "y"]
 LINES_HEADER = ["name", "a", "xa", "ya", "b", "xb", "yb", "nx", "ny"]
@@ -77,11 +81,13 @@ DEFAULTS = {
     "content": {"rule": "colour", "min_saturation": 70, "min_value": 120, "close_px": 150},
     "frame": {"max_value": 110, "max_saturation": 90},
     "page": {"frame_margin": 150, "border": 0, "book_edge_inset": 30},
-    "fit": {"affine_weight": 1000.0, "correction_radius": 600.0, "correction_ridge": 0.02},
+    "fit": {"affine_weight": 1000.0, "correction_radius": 300.0, "correction_ridge": 0.02},
     "render": {"scale": 0.1, "quality": 90, "out": "mosaic.jpg", "outside_penalty": 250.0,
                "label_resolution": 0.05},
+    "recolour": {"hue": None, "min_saturation": 80, "min_value": 100, "soft": 60, "to": "grey", "max_width": 0},
 }
-PLATE_KEYS = ("scan", "frame", "add_content", "remove_content")
+PLATE_KEYS = ("scan", "frame", "add_content", "remove_content", "content", "clip", "blank",
+              "rule", "min_saturation", "min_value", "nominal_scale", "recolour")
 
 
 def known_keys():
@@ -161,6 +167,99 @@ def rect(value, key):
     raise AtlasError(f"{key}: expected [x0, y0, x1, y1], got {value!r}")
 
 
+def region(value, key):
+    """A rectangle [x0, y0, x1, y1] or a polygon [[x, y], ...] of at least 3 points.
+
+    Rectangles are kept as 4-tuples of floats, polygons as tuples of (x, y)
+    tuples, so fill_region() draws a rectangle exactly as before polygons existed.
+    """
+    if isinstance(value, list) and len(value) == 4 and all(isinstance(v, (int, float)) for v in value):
+        return rect(value, key)
+    if (isinstance(value, list) and len(value) >= 3
+            and all(isinstance(q, list) and len(q) == 2 and all(isinstance(v, (int, float)) for v in q)
+                    for q in value)):
+        return tuple((float(x), float(y)) for x, y in value)
+    raise AtlasError(f"{key}: expected a rectangle [x0, y0, x1, y1] or a polygon [[x, y], ...] "
+                     f"of at least 3 points, got {value!r}")
+
+
+def regions(value, key):
+    if not isinstance(value, list) or (value and not isinstance(value[0], list)):
+        raise AtlasError(f"{key}: expected a list of regions (rectangles [x0, y0, x1, y1] "
+                         "or polygons [[x, y], ...])")
+    return [region(r, key) for r in value]
+
+
+def is_rect(r):
+    return len(r) == 4 and isinstance(r[0], float)
+
+
+def region_box(r):
+    """Bounding box (x0, y0, x1, y1) of a region."""
+    if is_rect(r):
+        return r
+    a = np.array(r)
+    return (*a.min(axis=0), *a.max(axis=0))
+
+
+def fill_region(m, r, s, value):
+    """Draw region r (scan px) into mask m at scale s."""
+    if is_rect(r):
+        x0, y0, x1, y1 = r
+        cv2.rectangle(m, (int(x0 * s), int(y0 * s)), (int(x1 * s), int(y1 * s)), value, -1)
+    else:
+        pts = np.round(np.array(r) * s).astype(np.int32)
+        cv2.fillPoly(m, [pts], value)
+
+
+def inside_region(r, x, y):
+    if is_rect(r):
+        return r[0] <= x <= r[2] and r[1] <= y <= r[3]
+    return cv2.pointPolygonTest(np.array(r, np.float32), (float(x), float(y)), False) >= 0
+
+
+def number(v, key, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise AtlasError(f"{key}: expected a number, got {v!r}")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise AtlasError(f"{key}: {v} is outside {lo}..{hi}")
+    return float(v)
+
+
+def parse_rule(value, key):
+    rule = str(value).lower()
+    if rule == "color":
+        rule = "colour"
+    if rule not in ("colour", "frame"):
+        raise AtlasError(f"{key}: expected \"colour\" or \"frame\", got {value!r}")
+    return rule
+
+
+def parse_recolour(table, key, warnings):
+    """A recolour rule from a [recolour] table (defaults filled), or None when it is off."""
+    rc = {**DEFAULTS["recolour"], **table}
+    warnings += [f"unknown config key {key}.{k}" for k in table if k not in DEFAULTS["recolour"]]
+    hue = rc["hue"]
+    if not (isinstance(hue, list) and len(hue) == 2 and all(isinstance(v, (int, float)) for v in hue)
+            and all(0 <= v <= 360 for v in hue)):
+        raise AtlasError(f"{key}.hue: expected [from, to] in degrees 0-360 (it may wrap through 0), got {hue!r}")
+    to = str(rc["to"]).lower()
+    if to not in ("grey", "gray", "paper"):
+        raise AtlasError(f"{key}.to: expected \"grey\" or \"paper\", got {rc['to']!r}")
+    return {"hue": (float(hue[0]), float(hue[1])),
+            "min_saturation": number(rc["min_saturation"], f"{key}.min_saturation", 0, 255),
+            "min_value": number(rc["min_value"], f"{key}.min_value", 0, 255),
+            "soft": number(rc["soft"], f"{key}.soft", 0, 255),
+            "to": "grey" if to == "gray" else to,
+            "max_width": number(rc["max_width"], f"{key}.max_width", 0)}
+
+
+def empty_override():
+    return {"scan": None, "frame": None, "add_content": [], "remove_content": [], "content": None,
+            "clip": None, "blank": [], "rule": None, "min_saturation": None, "min_value": None,
+            "nominal_scale": 1.0, "recolour": None}
+
+
 def load_config(path):
     """Read atlas.toml, fill defaults, and collect warnings about unknown keys."""
     try:
@@ -189,12 +288,13 @@ def load_config(path):
         raise AtlasError(f"anchor: expected a plate number, got {cfg['anchor']!r}")
     if cfg["anchor"] not in cfg["plates"]:
         raise AtlasError(f"anchor plate {cfg['anchor']} is not in plates ({format_plates(cfg['plates'])})")
-    rule = str(cfg["content"]["rule"]).lower()
-    if rule == "color":
-        rule = "colour"
-    if rule not in ("colour", "frame"):
-        raise AtlasError(f"content.rule: expected \"colour\" or \"frame\", got {cfg['content']['rule']!r}")
-    cfg["content"]["rule"] = rule
+    cfg["content"]["rule"] = parse_rule(cfg["content"]["rule"], "content.rule")
+    cfg["recolour"] = parse_recolour(raw["recolour"], "recolour", []) if "recolour" in raw else None
+    notes = []
+    if "correction_radius" not in raw.get("fit", {}):
+        notes.append("fit.correction_radius is not set: using the default 300 px "
+                     "(600 before map-tools 0.3.0; set it to keep the old behaviour)")
+    cfg["notes"] = notes
     for key in ("frame_margin", "border"):
         cfg["page"][key] = four(cfg["page"][key], f"page.{key}")
     adjacency = []
@@ -213,17 +313,32 @@ def load_config(path):
             raise AtlasError(f"[plate.{name}]: plate tables are named by plate number") from None
         if p not in cfg["plates"]:
             warnings.append(f"[plate.{p}] is for a plate not in plates")
-        o = {"scan": None, "frame": None, "add_content": [], "remove_content": []}
+        o = empty_override()
         for k, v in table.items():
             key = f"plate.{p}.{k}"
             if k == "scan":
                 o["scan"] = str(v)
             elif k == "frame":
                 o["frame"] = rect(v, key)
-            elif k in ("add_content", "remove_content"):
-                if not isinstance(v, list):
-                    raise AtlasError(f"{key}: expected a list of [x0, y0, x1, y1]")
-                o[k] = [rect(r, key) for r in v]
+            elif k in ("add_content", "remove_content", "blank"):
+                o[k] = regions(v, key)
+            elif k in ("content", "clip"):
+                o[k] = region(v, key)
+            elif k == "rule":
+                o["rule"] = parse_rule(v, key)
+            elif k in ("min_saturation", "min_value"):
+                o[k] = number(v, key, 0, 255)
+            elif k == "nominal_scale":
+                o[k] = number(v, key)
+                if o[k] <= 0:
+                    raise AtlasError(f"{key}: must be above 0, got {v!r}")
+            elif k == "recolour":
+                if v is False:
+                    o["recolour"] = False
+                elif isinstance(v, dict):
+                    o["recolour"] = parse_recolour(v, key, warnings)
+                else:
+                    raise AtlasError(f"{key}: expected false or a table of recolour settings, got {v!r}")
             else:
                 warnings.append(f"unknown config key {key}")
         overrides[p] = o
@@ -399,10 +514,11 @@ class Atlas:
         self.anchor = self.cfg["anchor"]
         scans = Path(self.cfg["scans"]["dir"]).expanduser()
         self.scans = scans if scans.is_absolute() else self.project / scans
+        self.recolour_enabled = True
+        self.decoded = []   # plates whose full-resolution scan was decoded, in order (for tests)
         self._small = {}
-        self._shape = {}
-        self._frame = {}
-        self._edges = {}
+        self._geom = {}
+        self._content = {}
 
     # ---- files
 
@@ -415,7 +531,26 @@ class Atlas:
         return d / name
 
     def override(self, plate):
-        return self.cfg["plate"].get(plate, {"scan": None, "frame": None, "add_content": [], "remove_content": []})
+        return self.cfg["plate"].get(plate) or empty_override()
+
+    def content_settings(self, plate):
+        """[content] with the plate's rule and thresholds laid over it."""
+        cc = dict(self.cfg["content"])
+        o = self.override(plate)
+        for k in ("rule", "min_saturation", "min_value"):
+            if o[k] is not None:
+                cc[k] = o[k]
+        return cc
+
+    def nominal_scale(self, plate):
+        return self.override(plate)["nominal_scale"]
+
+    def recolour_rule(self, plate):
+        """The recolour rule for a plate: its own table, none if it opts out, else the atlas-wide one."""
+        o = self.override(plate)["recolour"]
+        if o is False:
+            return None
+        return o if o else self.cfg["recolour"]
 
     def scan_path(self, plate):
         if plate not in self.plates:
@@ -439,20 +574,107 @@ class Atlas:
         img = cv2.imread(str(path), flags)
         if img is None:
             raise AtlasError(f"plate {plate}: cannot read scan {path}")
-        self._shape[plate] = img.shape[:2]
+        self.decoded.append(plate)
         return img
 
+    # ---- disk cache of per-plate geometry (see references/config.md, "Cache")
+
+    def _scan_sig(self, plate):
+        path = self.scan_path(plate)
+        if not path.exists():
+            raise AtlasError(f"plate {plate}: scan not found: {path}")
+        st = path.stat()
+        return [str(path.resolve()), st.st_size, st.st_mtime_ns]
+
+    def _cache_file(self, plate, kind, parts, ext):
+        """Path of a cache item and whether it exists; older items of the same kind are removed on write."""
+        key = hashlib.sha1(json.dumps([CACHE_VERSION, kind, parts], sort_keys=True, default=str)
+                           .encode()).hexdigest()[:16]
+        return self.project / CACHE_NAME / "plates" / str(plate) / f"{kind}-{key}{ext}"
+
+    @staticmethod
+    def _cache_write(path, write):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for old in path.parent.glob(path.name.split("-")[0] + "-*"):
+                old.unlink(missing_ok=True)
+            tmp = path.with_name("tmp-" + path.name)
+            write(tmp)
+            tmp.replace(path)
+        except OSError:
+            pass  # a read-only project still works, only slower
+
     def small(self, plate):
-        """Colour copy at SMALL scale, cached."""
-        if plate not in self._small:
-            img = self.image(plate)
-            self._small[plate] = cv2.resize(img, None, fx=SMALL, fy=SMALL, interpolation=cv2.INTER_AREA)
-        return self._small[plate]
+        """Colour copy at SMALL scale, cached in memory and on disk."""
+        if plate in self._small:
+            return self._small[plate]
+        path = self._cache_file(plate, "small", self._scan_sig(plate), ".png")
+        img = cv2.imread(str(path)) if path.exists() else None
+        if img is None:
+            full = self.image(plate)
+            img = cv2.resize(full, None, fx=SMALL, fy=SMALL, interpolation=cv2.INTER_AREA)
+            shape = full.shape[:2]
+            del full
+            self._cache_write(path, lambda f: cv2.imwrite(str(f), img))
+            self._cache_write(path.with_name(path.name.replace("small-", "shape-").replace(".png", ".json")),
+                              lambda f: f.write_text(json.dumps(list(shape))))
+        self._small[plate] = img
+        return img
 
     def shape(self, plate):
-        if plate not in self._shape:
+        """Full-resolution (height, width) of the scan."""
+        return tuple(self.geom(plate)["shape"])
+
+    def _raw_shape(self, plate):
+        path = self._cache_file(plate, "small", self._scan_sig(plate), ".png")
+        sp = path.with_name(path.name.replace("small-", "shape-").replace(".png", ".json"))
+        if not sp.exists() or plate not in self._small:
+            self._small.pop(plate, None)
+            if not sp.exists():
+                path.unlink(missing_ok=True)
             self.small(plate)
-        return self._shape[plate]
+        try:
+            return tuple(json.loads(sp.read_text()))
+        except (OSError, ValueError):
+            return self.image(plate).shape[:2]
+
+    def geom(self, plate):
+        """Shape, book edges, frame box and paper tone of a plate, cached on disk."""
+        if plate in self._geom:
+            return self._geom[plate]
+        parts = [self._scan_sig(plate), self.cfg["frame"], self.override(plate)["frame"]]
+        path = self._cache_file(plate, "geom", parts, ".json")
+        g = None
+        if path.exists():
+            try:
+                g = json.loads(path.read_text())
+            except (OSError, ValueError):
+                g = None
+        if g is None:
+            shape = self._raw_shape(plate)
+            edges = self._book_edges(plate, shape)
+            frame = self._frame_box(plate, edges)
+            g = {"shape": list(shape), "book_edges": list(edges), "frame": list(frame),
+                 "paper": self._paper(plate, frame)}
+            self._cache_write(path, lambda f: f.write_text(json.dumps(g)))
+        self._geom[plate] = g
+        return g
+
+    def paper(self, plate):
+        """The plate's paper tone, BGR."""
+        return tuple(self.geom(plate)["paper"])
+
+    def _paper(self, plate, frame):
+        small = self.small(plate)
+        x0, y0, x1, y1 = (int(v * SMALL) for v in frame)
+        inner = small[max(y0 + 2, 0):max(y1 - 2, 0), max(x0 + 2, 0):max(x1 - 2, 0)].reshape(-1, 3)
+        if not len(inner):
+            inner = small.reshape(-1, 3)
+        hsv = cv2.cvtColor(inner.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+        sel = inner[(hsv[:, 1] < 60) & (hsv[:, 2] > 150)]
+        if not len(sel):
+            return [255, 255, 255]
+        return [int(v) for v in np.median(sel, axis=0)]
 
     # ---- fit files
 
@@ -469,7 +691,17 @@ class Atlas:
 
     # ---- page geometry
 
-    def book_edges(self, plate, frac=0.25, min_run=3):
+    def book_edges(self, plate):
+        return tuple(self.geom(plate)["book_edges"])
+
+    def frame_box(self, plate):
+        """The printed frame, (x0, y0, x1, y1) in full-res pixels (see _frame_box)."""
+        manual = self.override(plate)["frame"]
+        if manual:
+            return tuple(int(v) for v in manual)
+        return tuple(self.geom(plate)["frame"])
+
+    def _book_edges(self, plate, shape, frac=0.25, min_run=3):
         """Inner limits of brown book-edge bands, (x0, y0, x1, y1) in full-res pixels.
 
         A band is a run of at least min_run low-resolution rows (or columns)
@@ -478,8 +710,6 @@ class Atlas:
         frame line and blend to a dark red. A side with no band gets the
         image border.
         """
-        if plate in self._edges:
-            return self._edges[plate]
         hsv = cv2.cvtColor(self.small(plate), cv2.COLOR_BGR2HSV)
         hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
         brown = ((val < 150) & (sat > 60) & ((hue < 25) | (hue > 160))).astype(np.float32)
@@ -499,25 +729,20 @@ class Atlas:
         y0 = inner(rows, 0, 0.15 * h, False)
         x1 = inner(cols, 0.85 * w, w, True)
         x0 = inner(cols, 0, 0.15 * w, False)
-        H, W = self.shape(plate)
-        out = (0 if x0 is None else int((x0 + 1) / SMALL), 0 if y0 is None else int((y0 + 1) / SMALL),
-               W if x1 is None else int(x1 / SMALL), H if y1 is None else int(y1 / SMALL))
-        self._edges[plate] = out
-        return out
+        H, W = shape
+        return (0 if x0 is None else int((x0 + 1) / SMALL), 0 if y0 is None else int((y0 + 1) / SMALL),
+                W if x1 is None else int(x1 / SMALL), H if y1 is None else int(y1 / SMALL))
 
-    def frame_box(self, plate):
+    def _frame_box(self, plate, edges):
         """The printed frame, (x0, y0, x1, y1) in full-res pixels.
 
         Found as the strongest row or column of dark, unsaturated ink in a band
         near each page edge, searched only inside the book edges. A manual
         frame in [plate.N] replaces the detection.
         """
-        if plate in self._frame:
-            return self._frame[plate]
         manual = self.override(plate)["frame"]
         if manual:
-            self._frame[plate] = tuple(int(v) for v in manual)
-            return self._frame[plate]
+            return tuple(int(v) for v in manual)
         small = self.small(plate)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -525,7 +750,7 @@ class Atlas:
         dark = ((gray < fc["max_value"]) & (hsv[..., 1] < fc["max_saturation"])).astype(np.float32)
         h, w = dark.shape
         cols, rows = dark.sum(axis=0), dark.sum(axis=1)
-        ex0, ey0, ex1, ey1 = (v * SMALL for v in self.book_edges(plate))
+        ex0, ey0, ex1, ey1 = (v * SMALL for v in edges)
 
         def peak(profile, lo, hi, lim_lo, lim_hi):
             a, b = int(max(lo, lim_lo)), int(min(hi, lim_hi))
@@ -537,8 +762,7 @@ class Atlas:
         x1 = peak(cols, 0.88 * w, 0.98 * w, ex0 + 1, ex1)
         y0 = peak(rows, 0.03 * h, 0.15 * h, ey0 + 1, ey1)
         y1 = peak(rows, 0.85 * h, 0.98 * h, ey0 + 1, ey1)
-        self._frame[plate] = tuple(int(v / SMALL) for v in (x0, y0, x1, y1))
-        return self._frame[plate]
+        return tuple(int(v / SMALL) for v in (x0, y0, x1, y1))
 
     def page_rect(self, plate):
         """Usable page area: around the frame, inside the book edges and border."""
@@ -553,6 +777,56 @@ class Atlas:
         xb = min(x1 + mr, w - br, ex1 - inset)
         yb = min(y1 + mb, h - bb, ey1 - inset)
         return tuple(int(v) for v in (xa, ya, xb, yb))
+
+    def display(self, plate, img, px_scale, blank=None):
+        """Plate pixels as shown: recoloured, and blank regions painted with paper tone.
+
+        img is already placed in the output (px_scale output px per scan px);
+        blank is the plate's blank regions warped the same way (bool), or None.
+        Content and seams never see these changes.
+        """
+        if not self.recolour_enabled:
+            return img
+        rule = self.recolour_rule(plate)
+        if rule:
+            img = recolour(img, rule, self.paper(plate), px_scale)
+        if blank is not None and blank.any():
+            img = img.copy()
+            img[blank] = self.paper(plate)
+        return img
+
+    def blank_mask(self, plate, s):
+        """The plate's blank regions at scale s, or None when it has none."""
+        rs = self.override(plate)["blank"]
+        if not rs or not self.recolour_enabled:
+            return None
+        return self.region_mask(plate, rs, s)
+
+    def clip_box(self, plate, box):
+        """box (x0, y0, x1, y1) limited to the plate's clip region's bounding box, if it has one."""
+        clip = self.override(plate)["clip"]
+        if not clip:
+            return box
+        c = region_box(clip)
+        return (max(box[0], c[0]), max(box[1], c[1]), min(box[2], c[2]), min(box[3], c[3]))
+
+    def page_mask(self, plate, s):
+        """The page rectangle, limited to the clip region when the plate has one."""
+        m = self.rect_mask(plate, self.page_rect(plate), s)
+        clip = self.override(plate)["clip"]
+        if clip:
+            c = np.zeros_like(m)
+            fill_region(c, clip, s, 255)
+            m &= c
+        return m
+
+    def region_mask(self, plate, rs, s):
+        """Regions (scan px) rasterised at scale s over the plate's scan, uint8 0/255."""
+        h, w = self.shape(plate)
+        m = np.zeros((int(round(h * s)), int(round(w * s))), np.uint8)
+        for r in rs:
+            fill_region(m, r, s, 255)
+        return m
 
     def rect_mask(self, plate, r, s):
         h, w = self.shape(plate)
@@ -570,11 +844,29 @@ class Atlas:
 
         colour rule: coloured fills inside the frame, streets between blocks
         bridged by a closing, enclosed holes (unshaded parks) filled.
-        frame rule: the whole frame interior. Overrides apply last.
+        frame rule: the whole frame interior. A content polygon replaces the
+        rule. Added and removed regions apply last. Masks at CONTENT_SCALE are
+        cached on disk.
         """
-        cc = self.cfg["content"]
+        cc = self.content_settings(plate)
+        o = self.override(plate)
+        cache = None
+        if s == CONTENT_SCALE:
+            if plate in self._content:
+                return self._content[plate].copy()
+            parts = [self._scan_sig(plate), self.cfg["frame"], o["frame"], cc,
+                     [o["add_content"], o["remove_content"], o["content"]], s]
+            cache = self._cache_file(plate, "content", parts, ".png")
+            if cache.exists():
+                m = cv2.imread(str(cache), cv2.IMREAD_GRAYSCALE)
+                if m is not None:
+                    self._content[plate] = m
+                    return m.copy()
         inner = self.frame_interior(plate, s, 15)
-        if cc["rule"] == "frame":
+        if o["content"]:
+            m = np.zeros_like(inner)
+            fill_region(m, o["content"], s, 255)
+        elif cc["rule"] == "frame":
             m = inner.copy()
         else:
             img = cv2.resize(self.small(plate), (inner.shape[1], inner.shape[0]), interpolation=cv2.INTER_AREA)
@@ -586,10 +878,13 @@ class Atlas:
             m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
             m &= inner
             m = fill_holes(m)
-        o = self.override(plate)
-        for value, rects in ((255, o["add_content"]), (0, o["remove_content"])):
-            for x0, y0, x1, y1 in rects:
-                cv2.rectangle(m, (int(x0 * s), int(y0 * s)), (int(x1 * s), int(y1 * s)), value, -1)
+        for value, rs in ((255, o["add_content"]), (0, o["remove_content"])):
+            for r in rs:
+                fill_region(m, r, s, value)
+        if cache is not None:
+            self._content[plate] = m
+            self._cache_write(cache, lambda f: cv2.imwrite(str(f), m))
+            return m.copy()
         return m
 
 
@@ -600,6 +895,57 @@ def fill_holes(m):
     inv = m.copy()
     cv2.floodFill(inv, ff, (0, 0), 255)
     return m | cv2.bitwise_not(inv)
+
+
+# ---------------------------------------------------------------- recolour
+
+
+def recolour_weight(hsv, rule, px_scale):
+    """Per-pixel weight 0-1 of how fully each pixel is recoloured by rule.
+
+    Pixels in the hue range and at least min_value bright are recoloured fully
+    from min_saturation up, and in proportion over the soft ramp below it. With
+    max_width, areas in range wider than that (scan px, times px_scale output
+    px per scan px) are left alone, so fills in the boundary's hue are kept.
+    """
+    h, s, v = (hsv[..., i].astype(np.float32) for i in range(3))
+    lo, hi = rule["hue"][0] / 2, rule["hue"][1] / 2   # OpenCV hue is 0-179
+    inr = ((h >= lo) & (h <= hi)) if lo <= hi else ((h >= lo) | (h <= hi))
+    inr &= v >= rule["min_value"]
+    if rule["soft"] > 0:
+        w = np.clip((s - (rule["min_saturation"] - rule["soft"])) / rule["soft"], 0, 1)
+    else:
+        w = (s >= rule["min_saturation"]).astype(np.float32)
+    w[~inr] = 0
+    if rule["max_width"] > 0:
+        k = max(2, int(round(rule["max_width"] * px_scale)) + 1)
+        cand = (w > 0).astype(np.uint8)
+        kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE if k > 2 else cv2.MORPH_RECT, (k, k))
+        fills = cv2.dilate(cv2.morphologyEx(cand, cv2.MORPH_OPEN, kern), np.ones((3, 3), np.uint8))
+        w[fills > 0] = 0
+    return w
+
+
+def recolour(img, rule, paper, px_scale=1.0):
+    """img (BGR uint8) with rule's hue range turned grey or to the paper tone."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    w = recolour_weight(hsv, rule, px_scale)
+    if not w.any():
+        return img
+    if rule["to"] == "paper":
+        sel = w > 0
+        px = img[sel].astype(np.float32) * (1 - w[sel, None]) + np.array(paper, np.float32) * w[sel, None]
+        out = img.copy()
+        out[sel] = np.clip(np.round(px), 0, 255).astype(np.uint8)
+        return out
+    ph, ps, _ = cv2.cvtColor(np.uint8([[paper]]), cv2.COLOR_BGR2HSV)[0, 0].astype(np.float32)
+    sel = w > 0
+    px = hsv[sel].astype(np.float32)  # only recoloured pixels go through HSV and back (it is lossy)
+    px[:, 0] = ph
+    px[:, 1] = px[:, 1] * (1 - w[sel]) + (ps / 2) * w[sel]
+    out = img.copy()
+    out[sel] = cv2.cvtColor(np.clip(np.round(px), 0, 255).astype(np.uint8)[None], cv2.COLOR_HSV2BGR)[0]
+    return out
 
 
 # ---------------------------------------------------------------- geometry
@@ -799,7 +1145,7 @@ def label_map(atlas, T, plates, S_lab, size):
     s = CONTENT_SCALE
     for i, p in enumerate(plates, 1):
         cm = atlas.content_mask(p, s)
-        pm = atlas.rect_mask(p, atlas.page_rect(p), s)
+        pm = atlas.page_mask(p, s)
         fi = atlas.frame_interior(p, s, 25)
         A = (to3(S_lab) @ to3(T[p]) @ np.diag([1 / s, 1 / s, 1]))[:2]
         wc = cv2.warpAffine(cm, A, (W, H), flags=cv2.INTER_NEAREST)
@@ -833,12 +1179,13 @@ def output_labels(atlas, T, plates, S_out, size, pad=2000.0):
     return cv2.warpAffine(lab, A, (W, H), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
 
 
-def warp_plate(atlas, T, C, p, S, img, img_scale, size, step=8):
+def warp_plate(atlas, T, C, p, S, img, img_scale, size, step=8, extra=None):
     """Place one plate into an output view with its global fit plus its local correction.
 
     S maps the mosaic frame to output pixels; img is the plate's scan shrunk
-    by img_scale. Returns (image, page mask, (x0, y0)) for the plate's
-    bounding box in the output.
+    by img_scale. Returns (image, page mask, (x0, y0), extra) for the plate's
+    bounding box in the output; extra is the optional single-channel mask (at
+    img_scale) placed the same way, as bool.
     """
     W, H = size
     h0, w0 = atlas.shape(p)
@@ -848,7 +1195,7 @@ def warp_plate(atlas, T, C, p, S, img, img_scale, size, step=8):
     x1, y1 = min(W, int(c[:, 0].max()) + 20), min(H, int(c[:, 1].max()) + 20)
     bw, bh = x1 - x0, y1 - y0
     if bw <= 0 or bh <= 0:
-        return None, None, (0, 0)
+        return None, None, (0, 0), None
     # The smooth correction is evaluated on a coarse grid and upsampled; the
     # affine part is exact per pixel.
     gx, gy = np.arange(x0, x1 + step, step), np.arange(y0, y1 + step, step)
@@ -862,16 +1209,20 @@ def warp_plate(atlas, T, C, p, S, img, img_scale, size, step=8):
     mapx = (Ainv[0, 0] * ux + Ainv[0, 1] * uy + Ainv[0, 2]) - (J[0, 0] * d[..., 0] + J[0, 1] * d[..., 1])
     mapy = (Ainv[1, 0] * ux + Ainv[1, 1] * uy + Ainv[1, 2]) - (J[1, 0] * d[..., 0] + J[1, 1] * d[..., 1])
     mapx, mapy = mapx.astype(np.float32), mapy.astype(np.float32)
-    mask = atlas.rect_mask(p, atlas.page_rect(p), img_scale)
+    mask = atlas.page_mask(p, img_scale)
     mask = mask[:img.shape[0], :img.shape[1]]
     w = cv2.remap(img, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
     wm = cv2.remap(mask, mapx, mapy, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
-    return w, wm, (x0, y0)
+    we = None
+    if extra is not None:
+        extra = extra[:img.shape[0], :img.shape[1]]
+        we = cv2.remap(extra, mapx, mapy, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
+    return w, wm, (x0, y0), we
 
 
 def plate_bounds(atlas, T, p):
-    """Mosaic-frame bounding box (global fit) of a plate's page area."""
-    x0, y0, x1, y1 = atlas.page_rect(p)
+    """Mosaic-frame bounding box (global fit) of a plate's page area (within its clip region)."""
+    x0, y0, x1, y1 = atlas.clip_box(p, atlas.page_rect(p))
     c = apply(T[p], [[x0, y0], [x1, y0], [x0, y1], [x1, y1]])
     return c.min(axis=0), c.max(axis=0)
 
@@ -891,13 +1242,17 @@ def composite(atlas, T, C, plates, S, size, log=None):
     out = np.full((H, W, 3), 255, np.uint8)
     img_scale = min(1.0, z)
     for i, p in enumerate(plates, 1):
+        if not (lab == i).any():
+            continue  # supplies no pixel of this view: do not decode its scan
         img = atlas.image(p)
         if img_scale < 1:
             img = cv2.resize(img, None, fx=img_scale, fy=img_scale, interpolation=cv2.INTER_AREA)
-        w, wm, (x0, y0) = warp_plate(atlas, T, C, p, S, img, img_scale, size)
+        w, wm, (x0, y0), wb = warp_plate(atlas, T, C, p, S, img, img_scale, size,
+                                         extra=atlas.blank_mask(p, img_scale))
         del img
         if w is None:
             continue
+        w = atlas.display(p, w, z * describe(T[p])[0], wb)
         bh, bw = wm.shape
         o = out[y0:y0 + bh, x0:x0 + bw]
         sel = wm & (lab[y0:y0 + bh, x0:x0 + bw] == i)
@@ -912,7 +1267,7 @@ def mosaic_view(atlas, T, plates, scale):
     """Output transform and size covering the plates' frames, with a 50 px pad."""
     corners = []
     for p in plates:
-        x0, y0, x1, y1 = atlas.frame_box(p)
+        x0, y0, x1, y1 = atlas.clip_box(p, atlas.frame_box(p))
         corners.append(apply(T[p], [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]))
     allc = np.vstack(corners)
     pad = 50
@@ -970,6 +1325,12 @@ def cmd_init(args):
         else:
             shutil.copyfile(TEMPLATES / name, target)
             print(f"created  {target}")
+    ignore = dest / ".gitignore"
+    if ignore.exists():
+        print(f"kept     {ignore} (already exists)")
+    else:
+        ignore.write_text(f"{DEBUG_NAME}/\n{CACHE_NAME}/\n")
+        print(f"created  {ignore}")
     print(f"next: edit {dest / CONFIG_NAME} (plates, anchor, scans, adjacency), then run validate")
     return 0
 
@@ -995,6 +1356,8 @@ def cmd_validate(args):
           f"anchor {atlas.anchor}")
     print(f"control points: {len(points)} features in {nrows} rows; control lines: {len(lines)}; "
           f"seams listed: {len(atlas.cfg['adjacency'])}")
+    for n in atlas.cfg["notes"]:
+        print(f"note: {n}")
     report_checks(errors, warnings)
     print(f"{len(errors)} errors, {len(warnings)} warnings" if errors or warnings else "ok")
     return 1 if errors else 0
@@ -1024,12 +1387,15 @@ def cmd_solve(args):
     print("plates (global fit):")
     for p in sorted(T):
         scale, ang, aniso = describe(T[p])
+        nominal = atlas.nominal_scale(p)
         flags = []
-        if abs(scale - 1) > SCALE_TOL:
+        if abs(scale / nominal - 1) > SCALE_TOL:
             flags.append("scale")
         if aniso > ANISO_TOL:
             flags.append("anisotropy")
         note = f"  <-- check {' and '.join(flags)}" if flags else ""
+        if nominal != 1:
+            note = f" (nominal {nominal:g})" + note
         print(f"  plate {p:>3}: scale {scale:.3f} rot {ang:7.2f} aniso {aniso:.3f} "
               f"t ({T[p][0, 2]:.0f},{T[p][1, 2]:.0f}){note}")
     atlas.path(TRANSFORMS_NAME).write_text(
@@ -1081,7 +1447,7 @@ def resolve_plates(atlas, T, spec):
 
 
 def cmd_render(args):
-    atlas = Atlas(project_of(args))
+    atlas = display_atlas(args)
     rc = atlas.cfg["render"]
     T, C = atlas.load_fit(corrections=not args.no_corrections)
     plates = resolve_plates(atlas, T, args.plates)
@@ -1113,27 +1479,69 @@ def cmd_render(args):
     return 0
 
 
-def cmd_panels(args):
+IDENTITY = np.array([[1.0, 0, 0], [0, 1.0, 0]])
+
+
+def panel(atlas, p, T, x, y, half, zoom, grid, tag):
+    """One panel: window (x, y, half) of the frame T maps plate p into, with grid and tag."""
+    S, n = window(x, y, half, zoom)
+    M = (to3(S) @ to3(T))[:2]
+    w = cv2.warpAffine(atlas.image(p), M, (n, n), flags=cv2.INTER_AREA, borderValue=(255, 255, 255))
+    blank = atlas.blank_mask(p, 1.0)
+    wb = None if blank is None else cv2.warpAffine(blank, M, (n, n), flags=cv2.INTER_NEAREST) > 0
+    w = atlas.display(p, w, zoom * describe(T)[0], wb)
+    draw_grid(w, x, y, half, zoom, grid)
+    cv2.putText(w, tag, (max(2, n - 10 - 11 * len(tag)), n - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+    cv2.rectangle(w, (0, 0), (n - 1, n - 1), (0, 0, 0), 1)
+    return w
+
+
+def display_atlas(args):
     atlas = Atlas(project_of(args))
+    atlas.recolour_enabled = not getattr(args, "no_recolour", False)
+    return atlas
+
+
+def cmd_panels(args):
+    atlas = display_atlas(args)
     if args.raw:
-        # Each plate's own scan pixels: for reading seed features before any solve.
+        # Each plate's own scan pixels, one shared centre: scan-panels with the same position everywhere.
         plates = [p for p in args.plates if atlas.scan_path(p)]
-        T = {p: np.array([[1.0, 0, 0], [0, 1.0, 0]]) for p in plates}
+        panels = [panel(atlas, p, IDENTITY, args.x, args.y, args.half, args.zoom, args.grid, f"plate {p} scan px")
+                  for p in plates]
     else:
         T, _ = atlas.load_fit(corrections=False)
         plates = resolve_plates(atlas, T, ",".join(map(str, args.plates)))
-    S, n = window(args.x, args.y, args.half, args.zoom)
-    panels = []
-    for p in plates:
-        w = cv2.warpAffine(atlas.image(p), (to3(S) @ to3(T[p]))[:2], (n, n), flags=cv2.INTER_AREA,
-                           borderValue=(255, 255, 255))
-        draw_grid(w, args.x, args.y, args.half, args.zoom, args.grid)
-        tag = f"plate {p} scan px" if args.raw else f"plate {p}"
-        cv2.putText(w, tag, (max(2, n - 10 - 11 * len(tag)), n - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-        cv2.rectangle(w, (0, 0), (n - 1, n - 1), (0, 0, 0), 1)
-        panels.append(w)
+        panels = [panel(atlas, p, T[p], args.x, args.y, args.half, args.zoom, args.grid, f"plate {p}")
+                  for p in plates]
     kind = "panels-raw" if args.raw else "panels"
     fn = atlas.debug_path(f"{kind}-{'-'.join(map(str, plates))}-{fmt(args.x)}-{fmt(args.y)}-h{fmt(args.half)}.jpg")
+    cv2.imwrite(str(fn), np.hstack(panels))
+    print(fn)
+    return 0
+
+
+def plate_triples(atlas, values, usage):
+    """[(plate, x, y), ...] from P X Y [P X Y ...] arguments, plates checked against the config."""
+    if not values or len(values) % 3:
+        raise AtlasError(f"{usage}: give plate, x, y for each plate")
+    try:
+        trip = [(int(values[i]), float(values[i + 1]), float(values[i + 2])) for i in range(0, len(values), 3)]
+    except ValueError:
+        raise AtlasError(f"{usage}: plates must be integers and x, y numbers") from None
+    for p, _, _ in trip:
+        if p not in atlas.plates:
+            raise AtlasError(f"unknown plate {p}: not in the config's plates ({format_plates(atlas.plates)})")
+    return trip
+
+
+def cmd_scan_panels(args):
+    atlas = display_atlas(args)
+    trip = plate_triples(atlas, args.spec, "scan-panels P X Y [P X Y ...]")
+    panels = [panel(atlas, p, IDENTITY, x, y, args.half, args.zoom, args.grid, f"plate {p} scan px")
+              for p, x, y in trip]
+    tag = "_".join(f"{p}-{fmt(x)}-{fmt(y)}" for p, x, y in trip)
+    fn = atlas.debug_path(f"scan-panels-{tag}-h{fmt(args.half)}.jpg")
     cv2.imwrite(str(fn), np.hstack(panels))
     print(fn)
     return 0
@@ -1143,7 +1551,7 @@ PALETTE = [(0, 0, 230), (230, 0, 0), (0, 160, 0), (200, 0, 200), (0, 140, 230), 
 
 
 def cmd_seam_composite(args):
-    atlas = Atlas(project_of(args))
+    atlas = display_atlas(args)
     T, C = atlas.load_fit(corrections=not args.no_corrections)
     plates = resolve_plates(atlas, T, ",".join(map(str, args.plates)) if args.plates else None)
     S, n = window(args.x, args.y, args.half, args.zoom)
@@ -1262,7 +1670,6 @@ def append_rows(path, preamble, rows):
 
 def cmd_pick(args):
     atlas = Atlas(project_of(args))
-    T, _ = atlas.load_fit(corrections=False)
     v = args.spec
     if len(v) % 3 or not v:
         raise AtlasError("pick NAME P X Y [P X Y ...]: give plate, x, y for each plate; nothing written")
@@ -1270,6 +1677,10 @@ def cmd_pick(args):
         trip = [(int(v[i]), float(v[i + 1]), float(v[i + 2])) for i in range(0, len(v), 3)]
     except ValueError:
         raise AtlasError("pick: plates must be integers and x, y numbers; nothing written") from None
+    if args.scan:
+        T = {p: IDENTITY for p in atlas.plates}  # positions are already scan pixels: no fit needed
+    else:
+        T, _ = atlas.load_fit(corrections=False)
     check_pick_plates(atlas, T, [p for p, _, _ in trip])
     if len({p for p, _, _ in trip}) != len(trip):
         raise AtlasError("pick: a plate is listed twice; nothing written")
@@ -1281,6 +1692,10 @@ def cmd_pick(args):
                          f"edit {POINTS_NAME} or use another name; nothing written")
     rows = []
     for p, X, Y in trip:
+        if args.scan:
+            rows.append(f"{args.name},{p},{fmt(X)},{fmt(Y)}")
+            print(f"{args.name}: plate {p} ({fmt(X)},{fmt(Y)}) scan px")
+            continue
         q = apply(inverse(T[p]), [X, Y])[0]
         rows.append(f"{args.name},{p},{q[0]:.0f},{q[1]:.0f}")
         print(f"{args.name}: plate {p} ({q[0]:.0f},{q[1]:.0f})")
@@ -1309,7 +1724,363 @@ def cmd_line(args):
     return 0
 
 
+def label(img, text, org, scale=0.5, color=(0, 0, 200), thick=1):
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thick + 3)
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick)
+
+
+def overview_tile(img, px, width, grid, tag):
+    """img shrunk to width px, with a grid every `grid` scan px (px: scan px per img pixel)."""
+    f = width / img.shape[1]
+    tile = cv2.resize(img, (width, max(1, int(round(img.shape[0] * f)))), interpolation=cv2.INTER_AREA)
+    step = grid / px * f  # tile px per grid step
+    if grid > 0 and step >= 8:
+        for k in range(1, int(tile.shape[1] / step) + 1):
+            u = int(round(k * step))
+            cv2.line(tile, (u, 0), (u, tile.shape[0]), (0, 170, 0), 1)
+            label(tile, str(k * grid), (u + 2, 12), 0.35, (0, 90, 0))
+        for k in range(1, int(tile.shape[0] / step) + 1):
+            v = int(round(k * step))
+            cv2.line(tile, (0, v), (tile.shape[1], v), (0, 170, 0), 1)
+            label(tile, str(k * grid), (2, v - 2), 0.35, (0, 90, 0))
+    label(tile, tag, (8, tile.shape[0] - 10), 0.8, (0, 0, 230), 2)
+    cv2.rectangle(tile, (0, 0), (tile.shape[1] - 1, tile.shape[0] - 1), (0, 0, 0), 1)
+    return tile
+
+
+def cmd_overview(args):
+    atlas = Atlas(project_of(args))
+    plates = parse_plates(args.plates) if args.plates else atlas.plates
+    unknown = [p for p in plates if p not in atlas.plates]
+    if unknown:
+        raise AtlasError(f"plates {format_plates(unknown)} are not in the config")
+    tiles = [overview_tile(atlas.small(p), 1 / SMALL, args.width, args.grid, f"plate {p}") for p in plates]
+    for extra in args.extra or []:
+        path = Path(extra).expanduser()
+        if not path.is_absolute() and (atlas.project / path).exists():
+            path = atlas.project / path
+        img = cv2.imread(str(path), cv2.IMREAD_REDUCED_COLOR_4)
+        if img is None:
+            raise AtlasError(f"--extra: cannot read {path}")
+        tiles.append(overview_tile(img, 4, args.width, args.grid, path.name))
+    cols = int(np.ceil(np.sqrt(len(tiles))))
+    rows = [tiles[i:i + cols] for i in range(0, len(tiles), cols)]
+    gap = 10
+    H = sum(max(t.shape[0] for t in r) for r in rows) + gap * (len(rows) - 1)
+    W = cols * args.width + gap * (cols - 1)
+    sheet = np.full((H, W, 3), 255, np.uint8)
+    y = 0
+    for r in rows:
+        for i, tile in enumerate(r):
+            x = i * (args.width + gap)
+            sheet[y:y + tile.shape[0], x:x + tile.shape[1]] = tile
+        y += max(t.shape[0] for t in r) + gap
+    tag = "" if not args.plates else "-" + format_plates(plates).replace(",", "_")
+    fn = atlas.debug_path(f"overview{tag}.jpg")
+    cv2.imwrite(str(fn), sheet, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    print(fn)
+    return 0
+
+
+def inside_page(atlas, p, q):
+    x0, y0, x1, y1 = atlas.page_rect(p)
+    clip = atlas.override(p)["clip"]
+    return x0 <= q[0] <= x1 and y0 <= q[1] <= y1 and (not clip or inside_region(clip, q[0], q[1]))
+
+
+def cmd_where(args):
+    atlas = Atlas(project_of(args))
+    v = args.values
+    if args.render:
+        if len(v) != 2:
+            raise AtlasError("where --render FILE U V: give the pixel of the rendered image")
+        path = Path(args.render).expanduser()
+        if not path.is_absolute():
+            path = atlas.project / path
+        side = path.with_suffix(".json")
+        if not side.exists():
+            raise AtlasError(f"no {side.name} next to {path.name}: render writes it; re-render to get one")
+        meta = json.loads(side.read_text())
+        u, w = float(v[0]), float(v[1])
+        X = np.array([u, w]) / meta["scale"] + np.array(meta["origin"])
+        print(f"{path.name} pixel ({fmt(u)}, {fmt(w)}) -> mosaic ({X[0]:.0f}, {X[1]:.0f})"
+              f" (render scale {fmt(meta['scale'])}, "
+              f"{'with' if meta.get('corrections', True) else 'without'} local corrections)")
+        return 0
+    if len(v) != 3:
+        raise AtlasError("where P X Y: give a plate and a position (add --to for a mosaic position)")
+    try:
+        p, x, y = int(v[0]), float(v[1]), float(v[2])
+    except ValueError:
+        raise AtlasError("where: the plate must be an integer and x, y numbers") from None
+    T, C = atlas.load_fit()
+    if p not in T:
+        raise AtlasError(f"plate {p} has no transform: check plates and run solve")
+    if args.to:
+        q = apply(inverse(T[p]), [x, y])[0]
+        side = "inside" if inside_page(atlas, p, q) else "outside"
+        print(f"mosaic ({fmt(x)}, {fmt(y)}) -> plate {p} scan px ({q[0]:.0f}, {q[1]:.0f}) "
+              f"(global fit; local corrections not inverted); {side} plate {p}'s page")
+        return 0
+    X = apply(T[p], [x, y])[0]
+    line = f"plate {p} scan px ({fmt(x)}, {fmt(y)}) -> mosaic ({X[0]:.0f}, {X[1]:.0f}) global fit"
+    if C.get(p):
+        Xc = corrected(T, C, p, [x, y])[0]
+        line += f"; ({Xc[0]:.0f}, {Xc[1]:.0f}) with local corrections"
+    else:
+        line += "; no local correction for this plate"
+    print(line)
+    return 0
+
+
+def similarity(A, B):
+    """Least-squares similarity taking points B onto A: (scale, rotation degrees, residuals)."""
+    za, zb = A[:, 0] + 1j * A[:, 1], B[:, 0] + 1j * B[:, 1]
+    ma, mb = za.mean(), zb.mean()
+    k = np.vdot(zb - mb, za - ma) / np.vdot(zb - mb, zb - mb)
+    res = np.abs((zb - mb) * k - (za - ma))
+    return float(abs(k)), float(np.degrees(np.angle(k))), res
+
+
+def cmd_seams(args):
+    atlas = Atlas(project_of(args))
+    points, lines, errors, _ = load_controls(atlas.project)
+    if errors:
+        report_checks(errors, [])
+        return 1
+    pairs = atlas.cfg["adjacency"]
+    if args.pair:
+        try:
+            a, b = (int(v) for v in args.pair.split("-"))
+        except ValueError:
+            raise AtlasError(f"--pair: expected A-B, got {args.pair!r}") from None
+        pairs = [pr for pr in pairs if set(pr) == {a, b}] or [(a, b)]
+    if not pairs:
+        print("no seams: list plate pairs in adjacency in atlas.toml")
+        return 0
+    T = None
+    if atlas.path(TRANSFORMS_NAME).exists():
+        T, _ = atlas.load_fit(corrections=False)
+    flagged = unchecked = 0
+    for a, b in pairs:
+        shared = [(name, {r[0]: (r[1], r[2]) for r in recs}) for name, recs in sorted(points.items())]
+        shared = [(name, d[a], d[b]) for name, d in shared if a in d and b in d]
+        nlines = sum(1 for ln in lines if {ln[1], ln[4]} == {a, b})
+        head = f"seam {a}-{b}: {len(shared)} points, {nlines} lines"
+        if len(shared) >= 2:
+            A = np.array([s[1] for s in shared])
+            B = np.array([s[2] for s in shared])
+            scale, rot, res = similarity(A, B)
+            expect = atlas.nominal_scale(b) / atlas.nominal_scale(a)
+            rms = float(np.sqrt((res ** 2).mean()))
+            worst = int(np.argmax(res))
+            flags = []
+            if abs(scale / expect - 1) > SCALE_TOL:
+                flags.append("scale")
+            if rms > RESIDUAL_FLAG or res[worst] > 2 * RESIDUAL_FLAG:
+                flags.append("residual")
+            head += (f"; scale {scale:.3f} (expected {expect:.3f}) rot {rot:+.1f} rms {rms:.1f} "
+                     f"worst {shared[worst][0]} {res[worst]:.1f}")
+            if len(shared) == 2:
+                head += " (2 points fit exactly: add a third)"
+            if flags:
+                flagged += 1
+                head += f"  <-- check {' and '.join(flags)}"
+        else:
+            unchecked += 1
+            head += "; unchecked (fewer than 2 shared points)"
+        print(head)
+        if T is None or a not in T or b not in T:
+            print("  (solve to locate this seam in the mosaic frame)")
+            continue
+        if shared:
+            P = np.vstack([apply(T[a], [s[1] for s in shared]), apply(T[b], [s[2] for s in shared])])
+            c = P.mean(axis=0)
+            spread = float(np.max(P.max(axis=0) - P.min(axis=0)))
+        else:
+            (amn, amx), (bmn, bmx) = plate_bounds(atlas, T, a), plate_bounds(atlas, T, b)
+            lo, hi = np.maximum(amn, bmn), np.minimum(amx, bmx)
+            if np.all(hi > lo):
+                c, spread = (lo + hi) / 2, float(np.max(hi - lo))
+            else:
+                c, spread = (amn + amx + bmn + bmx) / 4, 1600.0
+        half = int(min(800, max(300, round((spread / 2 + 150) / 50) * 50)))
+        print(f"  at ({c[0]:.0f}, {c[1]:.0f}): seam-composite {c[0]:.0f} {c[1]:.0f} {a} {b} --half {half}")
+    print(f"{len(pairs)} seams, {flagged} flagged, {unchecked} unchecked")
+    return 0
+
+
+# ---------------------------------------------------------------- working copies
+
+FORK_NAME = "fork.json"
+FORK_BASE = Path(".fork") / "base"
+CONTROL_FILES = ((POINTS_NAME, POINTS_HEADER, POINTS_PREAMBLE), (LINES_NAME, LINES_HEADER, LINES_PREAMBLE))
+
+
+def set_scans_dir(text, scans):
+    """atlas.toml text with scans.dir set to scans, everything else unchanged."""
+    lines = text.splitlines(keepends=True)
+    section, header_at, done = None, None, False
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        m = re.match(r"^\[\s*([A-Za-z0-9_.\-]+)\s*\]", s)
+        if m and not s.startswith("[["):
+            section = m.group(1)
+            if section == "scans":
+                header_at = i
+            continue
+        if section == "scans" and re.match(r"^dir\s*=", s):
+            lines[i] = f"dir = {json.dumps(scans)}  # set by fork: the original project's scans\n"
+            done = True
+    if not done:
+        entry = f"dir = {json.dumps(scans)}  # set by fork: the original project's scans\n"
+        if header_at is not None:
+            lines.insert(header_at + 1, entry)
+        else:
+            lines.append(("\n" if lines and not lines[-1].endswith("\n") else "") + "\n[scans]\n" + entry)
+    out = "".join(lines)
+    try:
+        ok = tomllib.loads(out).get("scans", {}).get("dir") == scans
+    except tomllib.TOMLDecodeError:
+        ok = False
+    if not ok:
+        raise AtlasError("fork: could not set scans.dir in the copied atlas.toml; nothing written")
+    return out
+
+
+def cmd_fork(args):
+    atlas = Atlas(project_of(args))
+    dest = Path(args.dir).expanduser().resolve()
+    if dest == atlas.project:
+        raise AtlasError("fork: the copy must be a different directory; nothing written")
+    if (dest / CONFIG_NAME).exists():
+        raise AtlasError(f"{dest / CONFIG_NAME} already exists; nothing written")
+    text = set_scans_dir(atlas.path(CONFIG_NAME).read_text(), str(atlas.scans.resolve()))
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / CONFIG_NAME).write_text(text)
+    base = dest / FORK_BASE
+    base.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for name in (POINTS_NAME, LINES_NAME, TRANSFORMS_NAME, CORRECTIONS_NAME):
+        src = atlas.path(name)
+        if src.exists():
+            shutil.copyfile(src, dest / name)
+            copied.append(name)
+    for name, _, _ in CONTROL_FILES:
+        src = atlas.path(name)
+        (base / name).write_text(src.read_text() if src.exists() else "")
+    cache = atlas.path(CACHE_NAME)
+    if cache.is_dir():
+        shutil.copytree(cache, dest / CACHE_NAME, dirs_exist_ok=True)  # same scans: still valid
+    (dest / FORK_NAME).write_text(json.dumps({"origin": str(atlas.project)}, indent=1) + "\n")
+    print(f"forked {atlas.project} -> {dest}")
+    print(f"  copied {CONFIG_NAME} (scans read from {atlas.scans.resolve()}), {', '.join(copied) or 'no other files'}")
+    print(f"  work there with --project {dest}; bring the control-file changes back with merge")
+    return 0
+
+
+def control_rows(path, header):
+    """(data rows without inline comments, comment lines) of a control file, in order."""
+    data, comments = [], []
+    if not path.exists():
+        return data, comments
+    for ln in path.read_text().splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            comments.append(s)
+            continue
+        core = s.split("#", 1)[0].strip()
+        if [v.strip() for v in core.split(",")] == header:
+            continue
+        data.append(core)
+    return data, comments
+
+
+def row_key(name, row):
+    f = [v.strip() for v in row.split(",")]
+    return (f[0], f[1] if len(f) > 1 else "") if name == POINTS_NAME else (f[0],)
+
+
+def cmd_merge(args):
+    atlas = Atlas(project_of(args))
+    copies = []
+    for c in args.copies:
+        path = Path(c).expanduser().resolve()
+        info = path / FORK_NAME
+        if not info.exists():
+            raise AtlasError(f"{path} is not a working copy made by fork (no {FORK_NAME}); nothing written")
+        origin = json.loads(info.read_text()).get("origin")
+        if origin and Path(origin) != atlas.project:
+            print(f"warning: {path.name} was forked from {origin}, not {atlas.project}")
+        copies.append(path)
+    plans, conflicts = {}, []
+    for name, header, _ in CONTROL_FILES:
+        proj_data, _ = control_rows(atlas.path(name), header)
+        removed, added = {}, []   # removed: row -> reason comment; added: (copy, row)
+        per_copy = {}
+        for c in copies:
+            base, _ = control_rows(c / FORK_BASE / name, header)
+            cur, comments = control_rows(c / name, header)
+            cur_set, base_set = set(cur), set(base)
+            gone = [r for r in base if r not in cur_set]
+            new = [r for r in cur if r not in base_set]
+            for r in gone:
+                reason = next((x for x in comments if r in x), f"# removed in {c.name}: {r}")
+                removed.setdefault(r, reason)
+            added += [(c, r) for r in new]
+            per_copy[c] = (len(new), len(gone))
+        keep = [r for r in proj_data if r not in removed]
+        owner = {row_key(name, r): (r, "the project") for r in keep}
+        todo = []
+        for c, r in added:
+            k = row_key(name, r)
+            if k in owner and owner[k][0] != r:
+                conflicts.append(f"{name}: {r} ({c.name}) vs {owner[k][0]} ({owner[k][1]})")
+                continue
+            if k not in owner:
+                owner[k] = (r, c.name)
+                todo.append((c, r))
+        plans[name] = (removed, todo, per_copy)
+    if conflicts:
+        raise AtlasError("merge: conflicting rows (same feature on the same plate, different positions); "
+                         "nothing written:\n  " + "\n  ".join(conflicts))
+    for name, header, preamble in CONTROL_FILES:
+        removed, todo, _ = plans[name]
+        path = atlas.path(name)
+        if not removed and not todo:
+            continue
+        text = path.read_text() if path.exists() else ""
+        out = []
+        for ln in text.splitlines():
+            core = ln.strip().split("#", 1)[0].strip()
+            if core and not ln.strip().startswith("#") and core in removed:
+                out.append(removed[core])
+            else:
+                out.append(ln)
+        if not text.strip():
+            out = preamble.rstrip("\n").splitlines()
+        for c in copies:
+            rows = [r for cc, r in todo if cc == c]
+            if rows:
+                out.append(f"# --- merged from {c.name} ---")
+                out += rows
+        path.write_text("\n".join(out) + "\n")
+    for c in copies:
+        parts = []
+        for name, _, _ in CONTROL_FILES:
+            n_add, n_gone = plans[name][2][c]
+            parts.append(f"{name} +{n_add} -{n_gone}")
+        print(f"{c.name}: " + ", ".join(parts))
+    print("merged; run solve, then re-check the seams where the copies' groups meet")
+    return 0
+
+
 # ---------------------------------------------------------------- CLI
+
+
+NO_RECOLOUR = "show original colours: ignore [recolour] and blank regions"
 
 
 def build_parser():
@@ -1339,6 +2110,7 @@ def build_parser():
     s.add_argument("--plates", help="subset of plates, e.g. 13-15 or 3,7,9")
     s.add_argument("--no-corrections", action="store_true", help="ignore local corrections")
     s.add_argument("--labels", action="store_true", help="write plate numbers on the mosaic")
+    s.add_argument("--no-recolour", action="store_true", help=NO_RECOLOUR)
 
     s = sub.add_parser("panels", parents=[common], help="the same window cut from each plate, side by side")
     s.add_argument("x", type=float)
@@ -1348,7 +2120,17 @@ def build_parser():
     s.add_argument("--zoom", type=float, default=1.0, help="output pixels per mosaic pixel (default 1)")
     s.add_argument("--grid", type=int, default=25, help="grid step, mosaic px (default 25)")
     s.add_argument("--raw", action="store_true",
-                   help="cut from each plate's own scan pixels, no fit needed (for seeding before the first solve)")
+                   help="cut from each plate's own scan pixels, no fit needed (same centre on every plate; "
+                        "see scan-panels for one centre per plate)")
+    s.add_argument("--no-recolour", action="store_true", help=NO_RECOLOUR)
+
+    s = sub.add_parser("scan-panels", parents=[common],
+                       help="each plate cut around its own scan-pixel position, no fit needed (for seeding)")
+    s.add_argument("spec", nargs="+", metavar="P X Y", help="plate and its own scan-pixel x y, repeated")
+    s.add_argument("--half", type=float, default=200, help="half-size of the window, scan px (default 200)")
+    s.add_argument("--zoom", type=float, default=1.0, help="output pixels per scan pixel (default 1)")
+    s.add_argument("--grid", type=int, default=25, help="grid step, scan px; 0 for none (default 25)")
+    s.add_argument("--no-recolour", action="store_true", help=NO_RECOLOUR)
 
     s = sub.add_parser("seam-composite", parents=[common],
                        help="the finished mosaic around a point with plate boundaries")
@@ -1359,6 +2141,7 @@ def build_parser():
     s.add_argument("--zoom", type=float, default=1.0, help="output pixels per mosaic pixel (default 1)")
     s.add_argument("--grid", type=int, default=100, help="grid step, mosaic px; 0 for none (default 100)")
     s.add_argument("--no-corrections", action="store_true", help="ignore local corrections")
+    s.add_argument("--no-recolour", action="store_true", help=NO_RECOLOUR)
 
     s = sub.add_parser("profile", parents=[common], help="dark-line positions along a transect, per plate")
     s.add_argument("x", type=float)
@@ -1373,6 +2156,34 @@ def build_parser():
     s = sub.add_parser("pick", parents=[common], help="record a feature seen on several plates")
     s.add_argument("name")
     s.add_argument("spec", nargs="+", metavar="P X Y", help="plate and mosaic-frame x y, repeated")
+    s.add_argument("--scan", action="store_true",
+                   help="positions are each plate's own scan pixels (from scan-panels); no fit needed")
+
+    s = sub.add_parser("overview", parents=[common], help="one sheet of all plates with scan-pixel grids")
+    s.add_argument("plates", nargs="?", help="subset of plates, e.g. 13-15 or 3,7,9 (default all)")
+    s.add_argument("--extra", action="append", help="another scan to add, such as the index map (repeatable)")
+    s.add_argument("--width", type=int, default=600, help="width of each plate's tile, px (default 600)")
+    s.add_argument("--grid", type=int, default=500, help="grid step, scan px; 0 for none (default 500)")
+
+    s = sub.add_parser("where", parents=[common],
+                       help="convert a point between plate scan pixels, the mosaic frame and a render")
+    s.add_argument("values", nargs="+", metavar="V",
+                   help="P X Y (plate scan px to mosaic), with --to: P X Y (mosaic to plate P), "
+                        "with --render FILE: U V (render pixel to mosaic)")
+    s.add_argument("--to", action="store_true", help="X Y is a mosaic-frame position; give plate P's scan pixel")
+    s.add_argument("--render", metavar="FILE", help="U V is a pixel of this rendered image")
+
+    s = sub.add_parser("fork", parents=[common],
+                       help="make a working copy that reads the same scans (for parallel seam checks)")
+    s.add_argument("dir", help="new directory for the copy")
+
+    s = sub.add_parser("merge", parents=[common],
+                       help="bring working copies' control-file changes back into the project")
+    s.add_argument("copies", nargs="+", help="working copies made by fork")
+
+    s = sub.add_parser("seams", parents=[common],
+                       help="per-seam check of the control features, and where each seam is")
+    s.add_argument("--pair", help="only this seam, e.g. 8-9")
 
     s = sub.add_parser("line", parents=[common], help="record a street line drawn on two plates")
     s.add_argument("name")
@@ -1387,8 +2198,9 @@ def build_parser():
 
 
 COMMANDS = {"init": cmd_init, "validate": cmd_validate, "solve": cmd_solve, "render": cmd_render,
-            "panels": cmd_panels, "seam-composite": cmd_seam_composite, "profile": cmd_profile,
-            "pick": cmd_pick, "line": cmd_line}
+            "panels": cmd_panels, "scan-panels": cmd_scan_panels, "seam-composite": cmd_seam_composite, "profile": cmd_profile,
+            "pick": cmd_pick, "line": cmd_line, "overview": cmd_overview, "where": cmd_where,
+            "seams": cmd_seams, "fork": cmd_fork, "merge": cmd_merge}
 
 
 def main(argv=None):

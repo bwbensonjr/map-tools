@@ -32,6 +32,9 @@ BAND_BGR = (45, 75, 125)
 HYDRANT_BGR = (200, 70, 20)
 HYDRANT_R = 7
 COLOURS = [(170, 150, 245), (120, 220, 240), (140, 225, 160)]  # pink, yellow, green (BGR)
+BOUNDARY_BGR = (120, 40, 230)  # saturated pink ward line, hue about 335 degrees
+BOUNDARY_W = 6                  # world px
+INSET_BGR = (60, 60, 60)
 
 
 @dataclasses.dataclass
@@ -52,6 +55,8 @@ class SyntheticAtlas:
     rows: list                   # (name, plate, x, y) as written (with noise)
     misread: tuple | None        # (name, plate) of the misread row
     parks: dict                  # "enclosed" / "edge" -> (plate, world rect)
+    boundaries: list = dataclasses.field(default_factory=list)  # world ((x0, y0), (x1, y1)) pink lines
+    inset: tuple | None = None   # (plate, page rect) of a dark inset box
 
     def distort(self, p, uv):
         amp, L, px, py = self.distortion[p]
@@ -107,7 +112,8 @@ def _blocks(nx, ny):
 
 
 def build_atlas(root, cols=2, rows=2, anchor=1, rotations=None, scales=None, stretch=None,
-                distortion=0.0, noise=0.0, misread=False, seed=0, correction_radius=150):
+                distortion=0.0, noise=0.0, misread=False, seed=0, correction_radius=150,
+                boundary=False, inset=False):
     """Write a synthetic atlas project into root and return its ground truth."""
     root = Path(root)
     (root / "scans").mkdir(parents=True, exist_ok=True)
@@ -136,6 +142,14 @@ def build_atlas(root, cols=2, rows=2, anchor=1, rotations=None, scales=None, str
         parks["edge"] = (1, (PAD + 4 * PITCH + BLOCK_INSET, PAD, PAD + 6 * PITCH, PAD + PITCH - BLOCK_INSET))
     colour_of = {(bx, by): COLOURS[int(rng.integers(len(COLOURS)))] for bx, by, _ in _blocks(nbx, nby)}
 
+    # Pink ward boundaries along the streets that divide the plates' own regions.
+    boundaries = []
+    if boundary:
+        for c in range(1, cols):
+            boundaries.append(((PAD + c * cw, PAD), (PAD + c * cw, world_h - PAD)))
+        for r in range(1, rows):
+            boundaries.append(((PAD, PAD + r * ch), (world_w - PAD, PAD + r * ch)))
+
     features = {}
     for i in range(nbx + 1):
         for j in range(nby + 1):
@@ -151,6 +165,8 @@ def build_atlas(root, cols=2, rows=2, anchor=1, rotations=None, scales=None, str
             if x0o <= cx < x1o and y0o <= cy < y1o and not park:
                 cv2.rectangle(img, (x0, y0), (x1, y1), colour_of[bx, by], -1)
             cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 0), 2)
+        for a, b in boundaries:
+            cv2.line(img, a, b, BOUNDARY_BGR, BOUNDARY_W, lineType=cv2.LINE_AA)
         for X, Y in features.values():
             cv2.circle(img, (X, Y), HYDRANT_R, HYDRANT_BGR, -1, lineType=cv2.LINE_AA)
         return img
@@ -184,7 +200,7 @@ def build_atlas(root, cols=2, rows=2, anchor=1, rotations=None, scales=None, str
     atlas = SyntheticAtlas(root=root, plates=plates, anchor=anchor, grid=(cols, rows),
                            world_size=(world_w, world_h), affine=affine, distortion=dist, frames=frames,
                            titles=titles, own=own, page_size=sizes, features=features, truth_rows=[],
-                           rows=[], misread=None, parks=parks)
+                           rows=[], misread=None, parks=parks, boundaries=boundaries)
 
     for p in plates:
         W, H = sizes[p]
@@ -202,6 +218,12 @@ def build_atlas(root, cols=2, rows=2, anchor=1, rotations=None, scales=None, str
         tx0, ty0, tx1, ty1 = titles[p]
         cv2.rectangle(page, (tx0, ty0), (tx1, ty1), (0, 0, 0), 2)
         cv2.putText(page, f"PLATE {p}", (tx0 + 70, ty1 - 18), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+        if inset and p == 1:
+            # A dark sub-plan box in plate 1's own area, well inside its frame.
+            ix0, iy0 = fx0 + 250, fy0 + 250
+            box = (ix0, iy0, ix0 + 220, iy0 + 160)
+            cv2.rectangle(page, box[:2], box[2:], INSET_BGR, -1)
+            atlas.inset = (p, box)
         page[:BAND] = BAND_BGR
         page[-BAND:] = BAND_BGR
         page[:, :BAND] = BAND_BGR

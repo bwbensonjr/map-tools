@@ -18,8 +18,10 @@ plate's pixel coordinates. What differs is how each plate is placed in it.
 | `panels` | global fit only | read where each plate draws a feature |
 | `profile` | global fit only | measure line offsets across a street |
 | `pick`, `line` | inverse global fit | record readings as scan pixels |
+| `scan-panels`, `pick --scan` | each plate's own scan pixels | seed before any solve |
 | `seam-composite` | global fit + local corrections | judge the finished seam |
 | `render` | global fit + local corrections | the mosaic |
+| `where` | converts between all of these | check a position |
 
 `panels`, `profile`, `pick` and `line` share one frame, so a position read
 off a panel can be given to `pick` unchanged. Do not read positions off a
@@ -31,17 +33,46 @@ wrong point.
 After every `solve`, the global fit changes, so re-run `panels` before
 reading new positions.
 
-## Before the first solve: panels --raw
-
-Without a fit there is no mosaic frame for the other plates yet. `--raw` cuts
-the window from each listed plate's own scan pixels instead, so the first seed
-features can be read and written to `control_points.csv` by hand, in scan
-pixels. Usually one plate at a time, since the same feature sits at different
-scan pixels on each plate:
+`where` converts a point when you need to move between frames: a plate's scan
+pixel to the mosaic frame (with and without local corrections), a mosaic
+position to a plate's scan pixel (and whether it is on that plate's page),
+or a pixel of a rendered image to the mosaic frame:
 
 ```bash
-uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" panels 960 360 1 --raw --half 80 --zoom 2 --grid 10
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" where 2 700 600
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" where --to 2 1010 430
 ```
+
+## Before the first solve: scan-panels
+
+Without a fit there is no mosaic frame for the other plates yet.
+`scan-panels` cuts a window from each listed plate's own scan pixels, around
+a position given for that plate, with a grid labelled in that plate's scan
+pixels. Read the feature on every panel and record it with `pick --scan`,
+which appends the scan positions unchanged:
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" scan-panels 1 960 360 2 110 360 --half 80 --zoom 2 --grid 10
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" pick seed_example 1 960 360 2 110 360 --scan
+```
+
+Then check the seeds per seam with `seams` (see below) before solving.
+(`panels X Y P... --raw` still works: it is `scan-panels` with the same
+position on every plate.)
+
+## Where each seam is, and whether its features agree: seams
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" seams
+```
+
+One line per pair in `adjacency`: the number of shared points and lines, and
+a similarity fit of one plate's points to the other's from scan pixels alone:
+scale ratio (against the ratio of the two plates' `nominal_scale`),
+rotation, rms and the worst feature. Flagged seams and a worst feature far
+above the rest point to a misread feature. After a solve, each line also
+gives a mosaic position on the seam and the `seam-composite` command to run
+there. `--pair 8-9` shows one seam.
 
 ## 1. Find the problem: seam-composite
 

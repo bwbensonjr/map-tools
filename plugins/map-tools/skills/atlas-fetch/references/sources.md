@@ -62,17 +62,42 @@ image link as below, or ask the user for one.
 
 - **Item and resource pages** (`www.loc.gov/item/...`,
   `www.loc.gov/resource/...`), including their `manifest.json`, sit behind a
-  challenge for scripts.
-- **Image server:** `tile.loc.gov` answers directly. A sheet's image link
-  looks like
+  challenge for scripts, and sometimes answer "server overloaded" in a browser too.
+- **Image server:** `tile.loc.gov` answers directly. An image's IIIF id is
+  built from the resource id in the page link: `g3764sm.gla00253` becomes
+  `service:gmd:gmd376m:g3764m:g3764sm:gla00253`, followed by `:` and the page
+  name. (`gmd` plus the first three digits and `m`; `g`, the four digits and
+  `m`; then the two parts of the resource id.)
+- **Give `list` the resource link itself.** It never reads the www.loc.gov
+  page. It builds the image id, checks the page named in `?sp=N` (or page 1),
+  prints the template it found and lists pages from 1 until three ids in a
+  row are missing (or only `--range A-B`):
+  ```bash
+  uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_fetch.py" list "https://www.loc.gov/resource/g3764sm.gla00253/?sp=4" --plate-offset 5
+  ```
+  This works for atlases whose page names are `ca000001`, `ca000002`, ...,
+  where the number is the viewer's `sp` number: land ownership atlases (ids
+  starting `gla`), at least. If `list` says the images are
+  not at the usual address, ask the user for one page's image link from the
+  viewer's download menu and use a template made from it.
+- **Sanborn sheets** are named differently: a sheet's image link looks like
   `https://tile.loc.gov/image-services/iiif/service:gmd:gmd376m:g3764m:g3764bm:g03693190901:03693_01_1909-0011/full/pct:25/0/default.jpg`.
-  The base is everything before `/full/`. Sanborn sheets end in a zero-padded
-  sheet number, so use `{n:04d}`:
+  The base is everything before `/full/`. They end in a zero-padded sheet
+  number, so use `{n:04d}`:
   ```bash
   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_fetch.py" list "https://tile.loc.gov/image-services/iiif/service:gmd:gmd376m:g3764m:g3764bm:g03693190901:03693_01_1909-{n:04d}/info.json" --range 1-40
   ```
-  The `-0001` image is usually the title or index sheet. Check the first few
-  pages before trusting `--plate-offset`.
+- **Plate numbers:** LoC pages have no labels, so set `--plate-offset`. The
+  first pages are usually the cover, title, street index and index map, so
+  plate 1 is rarely page 1. In the Somerville atlas above (gla00253), id 5 is the
+  index map and plates 1-25 are ids 6-30 (offset 5); id 3 does not exist,
+  and id 31, the back cover, comes out as plate 26: clear its `plate` cell.
+  Look at a downscaled copy of the first few pages
+  (`.../full/!800,800/0/default.jpg`) before trusting the offset, and write
+  `index` in the index map's `plate` column.
+- **Missing ids:** `tile.loc.gov` answers 404, and sometimes 500 or 503, for
+  ids that do not exist. While listing, `list` retries a 5xx once and then
+  reports the id as missing.
 
 ## Other IIIF collections
 

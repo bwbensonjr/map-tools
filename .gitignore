@@ -10,3 +10,4 @@ examples/*/*.jpg
 examples/*/*.json
 !examples/*/transforms.json
 !examples/*/corrections.json
+**/.cache/

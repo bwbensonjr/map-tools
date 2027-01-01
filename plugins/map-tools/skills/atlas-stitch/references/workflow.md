@@ -9,8 +9,11 @@ the project directory, or with `--project DIR`.
 uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" init my-atlas
 ```
 
-This writes `atlas.toml`, `control_points.csv` and `control_lines.csv` from
-templates; it never overwrites existing files. Then:
+This writes `atlas.toml`, `control_points.csv`, `control_lines.csv` and a
+`.gitignore` (for `debug/` and `.cache/`) from templates; it never overwrites
+existing files. Commands keep a per-plate cache of frame boxes, reduced copies
+and content masks in `.cache/`, so after the first command they do not decode
+every scan again. Delete it whenever you like; it is rebuilt. Then:
 
 - **Scans.** Put the plate scans in `my-atlas/scans/`, or set `scans.dir` to
   where they already are (they are read in place). When the atlas is online
@@ -29,8 +32,16 @@ templates; it never overwrites existing files. Then:
 - **Content rule.** Keep `rule = "colour"` for hand-coloured atlases. Use
   `"frame"` for uncoloured ones.
 
-Look at two or three scans first (downscaled) to see the plate layout, the
-frame, the margins, and where the book edges show.
+Look at the whole atlas first:
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" overview --extra scans/index.jpg
+```
+
+It writes one sheet with every plate (and the index map) reduced, each with a
+grid labelled in its own scan pixels, so you can see the plate layout, the
+frames, the margins, insets, and where the book edges show, and read rough
+scan positions for seeding.
 
 ## 2. Record plate adjacency from the index map
 
@@ -52,16 +63,21 @@ tells you where to look for a shared area on each scan.
 ## 3. Seed control features
 
 Before the first solve there is no fit, so seed features are read in each
-plate's **own scan pixels** with `panels --raw`:
+plate's **own scan pixels** with `scan-panels`, which takes a position per
+plate, since the same feature sits at different scan pixels on each plate:
 
 ```bash
-uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" panels 1270 1288 9 --raw --half 150 --grid 25
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" scan-panels 13 420 925 14 3975 1085 --half 150 --grid 25
 ```
 
 For each seam in `adjacency`:
 
-1. On a downscaled view of each scan, find the strip both plates draw: near
-   the frame edge that faces the neighbour. Plates overlap by a block or two.
+1. On the overview sheet, find the strip both plates draw: near the frame
+   edge that faces the neighbour. Plates overlap by a block or two. Many
+   atlases print the adjoining plate's number in a circle or box at each
+   plate edge: it shows where each seam lies on each scan. Write these down
+   per plate before seeding (plate, edge, scan position, boundary street); on
+   a large atlas the notes also brief subagents.
 2. Pick at least **three features per seam**, spread along it: near both ends
    and the middle. Prefer, in order:
    - symbols drawn on both plates, such as fire hydrants, lamp posts and
@@ -69,15 +85,15 @@ For each seam in `adjacency`:
    - corners of buildings drawn identically on both;
    - street intersections only as a last resort, and only for the first seeds
      (see [pitfalls.md](pitfalls.md)).
-3. Read each feature's position on each plate with `panels --raw`, zoomed in
-   (`--half 60 --zoom 3`), centred on your rough estimate.
-4. Append one row per plate to `control_points.csv`:
+3. Read each feature's position on each plate with `scan-panels`, zoomed in
+   (`--half 60 --zoom 3`), each plate centred on your rough estimate for it.
+4. Record it with `pick --scan`, giving each plate and its scan position:
+   ```bash
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" pick hydrant_inman_hampshire 13 420 925 14 3975 1085 --scan
    ```
-   hydrant_inman_hampshire,13,420,925
-   hydrant_inman_hampshire,14,3975,1085
-   ```
-   The same name on several plates links all of them. A feature on three
-   plates gives three pairs.
+   This appends one row per plate to `control_points.csv`. The same name on
+   several plates links all of them. A feature on three plates gives three
+   pairs.
 
 Seeds only need to be good enough for the first solve (within 20-30 px);
 the seam checks refine them.
@@ -96,6 +112,21 @@ connected to the anchor. Warnings to act on:
   probably mistyped.
 - **plates with few constraint rows**: add features so each plate has at
   least two shared points, ideally far apart.
+
+Then check the seeds seam by seam, before the first solve:
+
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" seams
+```
+
+For each pair in `adjacency`, `seams` fits one plate's seeds to the other's
+with a similarity (from scan pixels alone, so no solve is needed) and prints
+the scale ratio, rotation, rms and worst feature. A misread seed shows as an
+rms well above the other seams, with that seed named as worst; a scale ratio
+far from the expected one is flagged. Re-read flagged seeds with
+`scan-panels` before solving: one bad seed skews the global fit for every
+plate. Set `[plate.N] nominal_scale` for plates drawn at another scale, so
+their seams are checked against the right ratio.
 
 ## 5. Solve
 
@@ -137,10 +168,12 @@ touching the frame, `remove_content` for a coloured legend. Then render again.
 
 For each pair in `adjacency`, in turn:
 
-1. Find a mosaic position on the seam (from the labelled preview: output
-   pixel / scale + origin, where origin is in the `.json` file next to the
-   render), and look at the finished seam:
+1. Find the seam and look at it finished. After a solve, `seams` prints a
+   mosaic position on each seam and the `seam-composite` command to run;
+   `where --render preview.jpg U V` converts a pixel of the labelled preview to
+   the mosaic frame:
    ```bash
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" seams --pair 8-9
    uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" seam-composite 2900 3200 --half 500
    ```
 2. Follow the red seam line. Wherever a street jogs, a block edge doubles, or
@@ -154,6 +187,47 @@ When a plate is fixed, re-check its other seams too.
 
 [seam-inspection.md](seam-inspection.md) covers reading panels and profiles in
 detail.
+
+## Large atlases: parallel seam checks
+
+An atlas of more than about 20 plates has 40 to 80 seams. When you can start
+subagents, split the seam checks among them, each in its own working copy:
+
+1. Solve once with the seeds and render a labelled preview.
+2. Group the seams in `adjacency` into 4 to 8 groups of neighbouring seams
+   (a band of the atlas each), so few seams lie between groups.
+3. Make one working copy per group. A copy reads the same scans and gets the
+   config, control files, fit and cache:
+   ```bash
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" fork ../work/g1
+   ```
+4. Give each subagent a brief with:
+   - its copy, and the rule to run every command with `--project <copy>` and
+     never touch the real project or other copies;
+   - its list of seams, and the instruction not to fix others (only report
+     them);
+   - step 7 of this workflow and the references to read first
+     (seam-inspection.md, pitfalls.md);
+   - the rule to read positions only from `panels`, `scan-panels` and
+     `profile`, never from a seam-composite or render;
+   - to comment rows out instead of deleting them, with the reason before the
+     row: `# bad: 30 px off hydrants (seam check) s1_7_hyd,1,2064,214`;
+   - your per-plate seam notes (adjoining-plate numbers, boundary streets)
+     and the labelled preview with its scale and origin;
+   - the report wanted: per seam OK, fixed (what) or doubtful (why); rows
+     commented out; problems seen elsewhere, with mosaic positions. No CSV
+     contents.
+5. When all are done, merge the copies back. Added rows are appended per
+   copy; rows a copy commented out or deleted are commented out in the
+   project with its reason; rows added to the project since the fork are
+   kept. If two copies record the same feature on the same plate at different
+   positions, merge writes nothing and lists the conflict: fix one copy and
+   merge again.
+   ```bash
+   uv run "${CLAUDE_SKILL_DIR}/scripts/atlas_stitch.py" merge ../work/g1 ../work/g2 ../work/g3
+   ```
+6. Solve, then check the seams between groups and any seam a subagent
+   reported as doubtful yourself, before the final render.
 
 ## 8. Final render and report
 
